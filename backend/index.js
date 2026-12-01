@@ -1,8 +1,9 @@
-const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('dotenv').config();
+
+const authRoutes = require('./routes/auth');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -14,8 +15,10 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'Backend is running' });
 });
 
+app.use('/api/auth', authRoutes);
+
 mongoose
-  .connect(process.env.MONGO_URI, { family: 4 })
+  .connect(process.env.MONGO_URI)
   .then(() => {
     console.log('MongoDB connected');
     app.listen(PORT, () => {
@@ -23,6 +26,6 @@ mongoose
     });
   })
   .catch((err) => {
-    console.error(err);
+    console.error('MongoDB connection failed:', err.message);
     process.exit(1);
   });
