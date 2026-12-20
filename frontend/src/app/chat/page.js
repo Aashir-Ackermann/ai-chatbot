@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiRequest } from '@/lib/api';
+import MessageBubble from '@/components/MessageBubble';
 
 export default function ChatPage() {
   const router = useRouter();
@@ -141,17 +142,31 @@ export default function ChatPage() {
         ...prev,
         { _id: tempId, sender: 'user', content: trimmed },
       ]);
-      const { userMessage, aiMessage } = await apiRequest('/api/chat', {
-        method: 'POST',
-        body: JSON.stringify({ sessionId: currentSessionId, content: trimmed }),
-      });
+      const { userMessage, aiMessage, sessionTitle } = await apiRequest(
+     '/api/chat',
+     {
+       method: 'POST',
+       body: JSON.stringify({ sessionId: currentSessionId, content: trimmed }),
+     }
+   );
 
-      // Replace temp message with saved userMessage + aiMessage
-      setMessages((prev) => [
-        ...prev.filter((m) => m._id !== tempId),
-        userMessage,
-        aiMessage,
-      ]);
+   // Replace temp message with saved userMessage + aiMessage
+   setMessages((prev) => [
+     ...prev.filter((m) => m._id !== tempId),
+     userMessage,
+     aiMessage,
+   ]);
+
+   // Update title and move active session to the top of the sidebar
+   setSessions((prev) => {
+     const current = prev.find((s) => s._id === currentSessionId);
+     if (!current) return prev;
+     const updated = {
+       ...current,
+       title: sessionTitle || current.title,
+     };
+     return [updated, ...prev.filter((s) => s._id !== currentSessionId)];
+   });
 
       // Move active session to the top of the sidebar
       setSessions((prev) => {
@@ -292,22 +307,7 @@ export default function ChatPage() {
             </div>
           ) : (
             messages.map((msg) => (
-              <div
-                key={msg._id}
-                className={`flex ${
-                  msg.sender === 'user' ? 'justify-end' : 'justify-start'
-                }`}
-              >
-                <div
-                  className={`max-w-2xl px-4 py-3 rounded-2xl text-sm whitespace-pre-wrap leading-relaxed ${
-                    msg.sender === 'user'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-zinc-900 border border-zinc-800 text-zinc-100'
-                  }`}
-                >
-                  {msg.content}
-                </div>
-              </div>
+              <MessageBubble key={msg._id} message={msg} />
             ))
           )}
 
