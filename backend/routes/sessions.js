@@ -32,6 +32,40 @@ router.post('/', auth, async (req, res) => {
   }
 });
 
+// PATCH /api/sessions/:id - Rename a session or update its category
+router.patch('/:id', auth, async (req, res) => {
+  try {
+    const { title, category } = req.body;
+    const updates = {};
+
+    if (typeof title === 'string' && title.trim()) {
+      updates.title = title.trim();
+    }
+
+    if (['casual', 'professional', 'creative'].includes(category)) {
+      updates.category = category;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ error: 'No valid fields to update' });
+    }
+
+    const session = await Session.findOneAndUpdate(
+      { _id: req.params.id, userId: req.user.id },
+      { $set: updates },
+      { new: true }
+    );
+
+    if (!session) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+
+    res.json(session);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update session' });
+  }
+});
+
 // GET /api/sessions/:id/messages - Fetch message history for one session
 router.get('/:id/messages', auth, async (req, res) => {
   try {
