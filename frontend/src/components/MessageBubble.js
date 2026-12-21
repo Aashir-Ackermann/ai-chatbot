@@ -10,7 +10,7 @@ function CodeBlock({ className, children }) {
   const language = className ? className.replace('language-', '') : 'code';
 
   function handleCopy() {
-    navigator.clipboard.writeText(codeText);
+    navigator.clipboard.writeText(codeText).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   }
@@ -54,13 +54,14 @@ export default function MessageBubble({ message, theme = 'dark', onRate }) {
         <div
           className={`px-4 py-3 rounded-2xl text-sm leading-relaxed border overflow-hidden ${
             isLight
-              ? 'bg-white border-zinc-200 text-zinc-900 shadow-xs'
+              ? 'bg-white border-zinc-200 text-zinc-900 shadow-sm'
               : 'bg-zinc-900 border-zinc-800 text-zinc-100'
           }`}
         >
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
+              pre: ({ children }) => <>{children}</>,
               p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
               h1: ({ children }) => (
                 <h1 className="text-lg font-semibold mt-3 mb-1.5">{children}</h1>
@@ -87,9 +88,25 @@ export default function MessageBubble({ message, theme = 'dark', onRate }) {
                   {children}
                 </a>
               ),
-              code: ({ inline, className, children, ...props }) => {
+              table: ({ children }) => (
+                <div className="my-2 overflow-x-auto">
+                  <table className="w-full text-xs border-collapse border border-zinc-700">
+                    {children}
+                  </table>
+                </div>
+              ),
+              th: ({ children }) => (
+                <th className="border border-zinc-700 px-2 py-1 text-left font-semibold bg-zinc-800/40">
+                  {children}
+                </th>
+              ),
+              td: ({ children }) => (
+                <td className="border border-zinc-700 px-2 py-1">{children}</td>
+              ),
+              code: ({ className, children, node, ...rest }) => {
+                void node;
                 const isBlock =
-                  !inline && (className || String(children).includes('\n'));
+                  Boolean(className) || String(children).includes('\n');
                 if (isBlock) {
                   return <CodeBlock className={className}>{children}</CodeBlock>;
                 }
@@ -100,7 +117,7 @@ export default function MessageBubble({ message, theme = 'dark', onRate }) {
                         ? 'bg-zinc-100 text-blue-700'
                         : 'bg-zinc-800 text-blue-300'
                     }`}
-                    {...props}
+                    {...rest}
                   >
                     {children}
                   </code>
@@ -112,7 +129,6 @@ export default function MessageBubble({ message, theme = 'dark', onRate }) {
           </ReactMarkdown>
         </div>
 
-        {/* 1-5 Star Rating Bar */}
         {onRate && (
           <div className="flex items-center gap-1 mt-1.5 pl-1">
             {[1, 2, 3, 4, 5].map((star) => {

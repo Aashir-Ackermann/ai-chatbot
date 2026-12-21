@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { apiRequest } from '@/lib/api';
 import MessageBubble from '@/components/MessageBubble';
 import SettingsModal from '@/components/SettingsModal';
@@ -9,6 +10,8 @@ import SettingsModal from '@/components/SettingsModal';
 export default function ChatPage() {
   const router = useRouter();
   const messagesEndRef = useRef(null);
+  const renamingRef = useRef(false);
+  const sessionRequestRef = useRef(0);
 
   const [user, setUser] = useState(null);
   const [sessions, setSessions] = useState([]);
@@ -17,7 +20,6 @@ export default function ChatPage() {
   const [category, setCategory] = useState('casual');
   const [input, setInput] = useState('');
 
-  // Search, filter, rename, settings, and mobile drawer states
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState('all');
   const [editingSessionId, setEditingSessionId] = useState(null);
@@ -30,7 +32,6 @@ export default function ChatPage() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 
-  // 1. Verify auth and load sessions on mount
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -38,19 +39,40 @@ export default function ChatPage() {
       return;
     }
 
+    let cancelled = false;
+
     async function init() {
       try {
         const [userData, sessionList] = await Promise.all([
           apiRequest('/api/auth/me'),
           apiRequest('/api/sessions'),
         ]);
+        if (cancelled) return;
         setUser(userData);
         setSessions(sessionList);
+
         if (sessionList.length > 0) {
-          setActiveSessionId(sessionList[0]._id);
+          const firstId = sessionList[0]._id;
+          setActiveSessionId(firstId);
+          try {
+            const firstMessages = await apiRequest(
+              `/api/sessions/${firstId}/messages`
+            );
+            if (!cancelled) {
+              setMessages(firstMessages);
+            }
+          } catch (msgErr) {
+            if (!cancelled) {
+              setError(msgErr.message);
+            }
+          }
         }
-        setLoadingAuth(false);
+
+        if (!cancelled) {
+          setLoadingAuth(false);
+        }
       } catch {
+        if (cancelled) return;
         localStorage.removeItem('token');
         localStorage.removeItem('user');
         router.replace('/login');
@@ -58,39 +80,39 @@ export default function ChatPage() {
     }
 
     init();
-  }, [router]);
-
-  // 2. Load messages whenever activeSessionId changes
-  useEffect(() => {
-    if (!activeSessionId) {
-      setMessages([]);
-      return;
-    }
-
-    let cancelled = false;
-    setLoadingMessages(true);
-    setError('');
-
-    apiRequest(`/api/sessions/${activeSessionId}/messages`)
-      .then((data) => {
-        if (!cancelled) setMessages(data);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingMessages(false);
-      });
-
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId]);
+  }, [router]);
 
-  // 3. Auto-scroll to latest message
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
+
+  async function handleSelectSession(id) {
+    setSidebarOpen(false);
+    if (id === activeSessionId) return;
+
+    const reqId = ++sessionRequestRef.current;
+    setActiveSessionId(id);
+    setLoadingMessages(true);
+    setError('');
+
+    try {
+      const data = await apiRequest(`/api/sessions/${id}/messages`);
+      if (reqId === sessionRequestRef.current) {
+        setMessages(data);
+      }
+    } catch (err) {
+      if (reqId === sessionRequestRef.current) {
+        setError(err.message);
+      }
+    } finally {
+      if (reqId === sessionRequestRef.current) {
+        setLoadingMessages(false);
+      }
+    }
+  }
 
   async function handleNewSession() {
     setError('');
@@ -99,9 +121,11 @@ export default function ChatPage() {
         method: 'POST',
         body: JSON.stringify({ title: 'New Chat', category }),
       });
+      sessionRequestRef.current += 1;
       setSessions((prev) => [newSession, ...prev]);
       setActiveSessionId(newSession._id);
       setMessages([]);
+      setLoadingMessages(false);
       setSidebarOpen(false);
     } catch (err) {
       setError(err.message);
@@ -115,8 +139,32 @@ export default function ChatPage() {
       await apiRequest(`/api/sessions/${id}`, { method: 'DELETE' });
       const remaining = sessions.filter((s) => s._id !== id);
       setSessions(remaining);
+
       if (activeSessionId === id) {
-        setActiveSessionId(remaining.length > 0 ? remaining[0]._id : null);
+        const reqId = ++sessionRequestRef.current;
+        if (remaining.length > 0) {
+          const nextId = remaining[0]._id;
+          setActiveSessionId(nextId);
+          setLoadingMessages(true);
+          try {
+            const data = await apiRequest(`/api/sessions/${nextId}/messages`);
+            if (reqId === sessionRequestRef.current) {
+              setMessages(data);
+            }
+          } catch (msgErr) {
+            if (reqId === sessionRequestRef.current) {
+              setError(msgErr.message);
+            }
+          } finally {
+            if (reqId === sessionRequestRef.current) {
+              setLoadingMessages(false);
+            }
+          }
+        } else {
+          setActiveSessionId(null);
+          setMessages([]);
+          setLoadingMessages(false);
+        }
       }
     } catch (err) {
       setError(err.message);
@@ -125,19 +173,23 @@ export default function ChatPage() {
 
   function startEditing(e, session) {
     e.stopPropagation();
+    renamingRef.current = false;
     setEditingSessionId(session._id);
     setEditingTitle(session.title);
   }
 
   async function handleRenameSubmit(e, id) {
-    e.preventDefault();
-    e.stopPropagation();
+    if (e && e.preventDefault) e.preventDefault();
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (renamingRef.current) return;
+
     const trimmed = editingTitle.trim();
     if (!trimmed) {
       setEditingSessionId(null);
       return;
     }
 
+    renamingRef.current = true;
     try {
       const updated = await apiRequest(`/api/sessions/${id}`, {
         method: 'PATCH',
@@ -150,6 +202,7 @@ export default function ChatPage() {
       setError(err.message);
     } finally {
       setEditingSessionId(null);
+      renamingRef.current = false;
     }
   }
 
@@ -233,7 +286,9 @@ export default function ChatPage() {
       });
     } catch (err) {
       setError(err.message);
-      setMessages((prev) => prev.filter((m) => !m._id.startsWith('temp-')));
+      setMessages((prev) =>
+        prev.filter((m) => !String(m._id).startsWith('temp-'))
+      );
       setInput(trimmed);
     } finally {
       setSending(false);
@@ -281,7 +336,6 @@ export default function ChatPage() {
         isLight ? 'bg-zinc-50 text-zinc-900' : 'bg-zinc-950 text-zinc-100'
       }`}
     >
-      {/* Mobile Backdrop */}
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
@@ -289,9 +343,8 @@ export default function ChatPage() {
         />
       )}
 
-      {/* Sidebar */}
       <aside
-        className={`fixed md:static inset-y-0 left-0 z-30 w-68 flex flex-col border-r transform transition-transform duration-200 ${
+        className={`fixed md:static inset-y-0 left-0 z-30 w-64 flex flex-col border-r transform transition-transform duration-200 ${
           isLight
             ? 'border-zinc-200 bg-white'
             : 'border-zinc-800 bg-zinc-900'
@@ -299,7 +352,6 @@ export default function ChatPage() {
           sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
-        {/* New Chat + Category Selector */}
         <div
           className={`p-4 border-b space-y-2 ${
             isLight ? 'border-zinc-200' : 'border-zinc-800'
@@ -327,7 +379,6 @@ export default function ChatPage() {
           </select>
         </div>
 
-        {/* Search & Filter */}
         <div
           className={`p-3 border-b space-y-2 ${
             isLight ? 'border-zinc-200' : 'border-zinc-800'
@@ -366,7 +417,6 @@ export default function ChatPage() {
           </div>
         </div>
 
-        {/* Session List */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {filteredSessions.length === 0 ? (
             <p className="text-xs text-zinc-500 text-center mt-6 px-2">
@@ -378,10 +428,7 @@ export default function ChatPage() {
             filteredSessions.map((session) => (
               <div
                 key={session._id}
-                onClick={() => {
-                  setActiveSessionId(session._id);
-                  setSidebarOpen(false);
-                }}
+                onClick={() => handleSelectSession(session._id)}
                 className={`group flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer transition ${
                   session._id === activeSessionId
                     ? isLight
@@ -405,7 +452,10 @@ export default function ChatPage() {
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onBlur={(e) => handleRenameSubmit(e, session._id)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Escape') setEditingSessionId(null);
+                        if (e.key === 'Escape') {
+                          renamingRef.current = false;
+                          setEditingSessionId(null);
+                        }
                       }}
                       className={`w-full px-1.5 py-0.5 rounded border border-blue-500 text-xs focus:outline-none ${
                         isLight
@@ -447,7 +497,6 @@ export default function ChatPage() {
           )}
         </div>
 
-        {/* User Footer */}
         <div
           className={`p-4 border-t flex items-center justify-between gap-2 ${
             isLight ? 'border-zinc-200' : 'border-zinc-800'
@@ -458,6 +507,15 @@ export default function ChatPage() {
             <div className="text-xs text-zinc-500 truncate">{user.email}</div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {user.role === 'admin' && (
+              <Link
+                href="/admin"
+                title="Admin Dashboard"
+                className="px-2 py-1.5 rounded-md text-xs bg-blue-600 hover:bg-blue-500 text-white transition"
+              >
+                Admin
+              </Link>
+            )}
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
@@ -484,9 +542,7 @@ export default function ChatPage() {
         </div>
       </aside>
 
-      {/* Main Chat Area */}
       <main className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
         <header
           className={`px-4 py-3 border-b flex items-center justify-between ${
             isLight
@@ -524,7 +580,6 @@ export default function ChatPage() {
           )}
         </header>
 
-        {/* Error Banner */}
         {error && (
           <div className="px-6 py-2.5 bg-red-950 border-b border-red-800 text-red-200 text-sm flex justify-between items-center">
             <span>{error}</span>
@@ -537,7 +592,6 @@ export default function ChatPage() {
           </div>
         )}
 
-        {/* Messages */}
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
           {loadingMessages ? (
             <p className="text-sm text-zinc-500 text-center mt-10">
@@ -584,7 +638,6 @@ export default function ChatPage() {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Input Bar */}
         <form
           onSubmit={handleSend}
           className={`p-4 border-t ${
@@ -618,7 +671,6 @@ export default function ChatPage() {
         </form>
       </main>
 
-      {/* Preferences Modal */}
       {settingsOpen && (
         <SettingsModal
           user={user}
