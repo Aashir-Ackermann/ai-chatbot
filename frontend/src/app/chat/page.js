@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiRequest } from '@/lib/api';
 import MessageBubble from '@/components/MessageBubble';
+import SettingsModal from '@/components/SettingsModal';
 
 export default function ChatPage() {
   const router = useRouter();
@@ -15,6 +16,14 @@ export default function ChatPage() {
   const [messages, setMessages] = useState([]);
   const [category, setCategory] = useState('casual');
   const [input, setInput] = useState('');
+
+  // Search, filter, rename, settings, and mobile drawer states
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterCategory, setFilterCategory] = useState('all');
+  const [editingSessionId, setEditingSessionId] = useState(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -57,6 +66,7 @@ export default function ChatPage() {
       setMessages([]);
       return;
     }
+
     let cancelled = false;
     setLoadingMessages(true);
     setError('');
@@ -92,6 +102,7 @@ export default function ChatPage() {
       setSessions((prev) => [newSession, ...prev]);
       setActiveSessionId(newSession._id);
       setMessages([]);
+      setSidebarOpen(false);
     } catch (err) {
       setError(err.message);
     }
@@ -112,6 +123,62 @@ export default function ChatPage() {
     }
   }
 
+  function startEditing(e, session) {
+    e.stopPropagation();
+    setEditingSessionId(session._id);
+    setEditingTitle(session.title);
+  }
+
+  async function handleRenameSubmit(e, id) {
+    e.preventDefault();
+    e.stopPropagation();
+    const trimmed = editingTitle.trim();
+    if (!trimmed) {
+      setEditingSessionId(null);
+      return;
+    }
+
+    try {
+      const updated = await apiRequest(`/api/sessions/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: trimmed }),
+      });
+      setSessions((prev) =>
+        prev.map((s) => (s._id === id ? { ...s, title: updated.title } : s))
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setEditingSessionId(null);
+    }
+  }
+
+  async function handleSavePreferences(prefs) {
+    const updatedUser = await apiRequest('/api/users/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(prefs),
+    });
+    setUser(updatedUser);
+    localStorage.setItem('user', JSON.stringify(updatedUser));
+  }
+
+  async function handleRateMessage(messageId, rating) {
+    setError('');
+    try {
+      const updated = await apiRequest(`/api/messages/${messageId}/rating`, {
+        method: 'PATCH',
+        body: JSON.stringify({ rating }),
+      });
+      setMessages((prev) =>
+        prev.map((m) =>
+          m._id === messageId ? { ...m, rating: updated.rating } : m
+        )
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   async function handleSend(e) {
     e.preventDefault();
     const trimmed = input.trim();
@@ -124,7 +191,6 @@ export default function ChatPage() {
     try {
       let currentSessionId = activeSessionId;
 
-      // Auto-create a session if none is active
       if (!currentSessionId) {
         const title = trimmed.slice(0, 40);
         const created = await apiRequest('/api/sessions', {
@@ -136,43 +202,34 @@ export default function ChatPage() {
         setActiveSessionId(created._id);
       }
 
-      // Optimistically show the user's message immediately
       const tempId = `temp-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
         { _id: tempId, sender: 'user', content: trimmed },
       ]);
+
       const { userMessage, aiMessage, sessionTitle } = await apiRequest(
-     '/api/chat',
-     {
-       method: 'POST',
-       body: JSON.stringify({ sessionId: currentSessionId, content: trimmed }),
-     }
-   );
+        '/api/chat',
+        {
+          method: 'POST',
+          body: JSON.stringify({ sessionId: currentSessionId, content: trimmed }),
+        }
+      );
 
-   // Replace temp message with saved userMessage + aiMessage
-   setMessages((prev) => [
-     ...prev.filter((m) => m._id !== tempId),
-     userMessage,
-     aiMessage,
-   ]);
+      setMessages((prev) => [
+        ...prev.filter((m) => m._id !== tempId),
+        userMessage,
+        aiMessage,
+      ]);
 
-   // Update title and move active session to the top of the sidebar
-   setSessions((prev) => {
-     const current = prev.find((s) => s._id === currentSessionId);
-     if (!current) return prev;
-     const updated = {
-       ...current,
-       title: sessionTitle || current.title,
-     };
-     return [updated, ...prev.filter((s) => s._id !== currentSessionId)];
-   });
-
-      // Move active session to the top of the sidebar
       setSessions((prev) => {
         const current = prev.find((s) => s._id === currentSessionId);
         if (!current) return prev;
-        return [current, ...prev.filter((s) => s._id !== currentSessionId)];
+        const updated = {
+          ...current,
+          title: sessionTitle || current.title,
+        };
+        return [updated, ...prev.filter((s) => s._id !== currentSessionId)];
       });
     } catch (err) {
       setError(err.message);
@@ -196,6 +253,20 @@ export default function ChatPage() {
     router.push('/login');
   }
 
+  const filteredSessions = sessions.filter((s) => {
+    const matchesSearch = s.title
+      .toLowerCase()
+      .includes(searchQuery.trim().toLowerCase());
+    const matchesCategory =
+      filterCategory === 'all' || s.category === filterCategory;
+    return matchesSearch && matchesCategory;
+  });
+
+  const activeSession = sessions.find((s) => s._id === activeSessionId);
+  const theme = user?.preferences?.theme || 'dark';
+  const isLight = theme === 'light';
+  const botName = user?.preferences?.botName || 'AI Assistant';
+
   if (loadingAuth) {
     return (
       <main className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-400">
@@ -205,13 +276,38 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="h-screen flex bg-zinc-950 text-zinc-100 overflow-hidden">
+    <div
+      className={`h-screen flex overflow-hidden relative ${
+        isLight ? 'bg-zinc-50 text-zinc-900' : 'bg-zinc-950 text-zinc-100'
+      }`}
+    >
+      {/* Mobile Backdrop */}
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 bg-black/60 z-20 md:hidden"
+        />
+      )}
+
       {/* Sidebar */}
-      <aside className="w-64 flex flex-col border-r border-zinc-800 bg-zinc-900">
-        <div className="p-4 border-b border-zinc-800 space-y-2">
+      <aside
+        className={`fixed md:static inset-y-0 left-0 z-30 w-68 flex flex-col border-r transform transition-transform duration-200 ${
+          isLight
+            ? 'border-zinc-200 bg-white'
+            : 'border-zinc-800 bg-zinc-900'
+        } ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+        }`}
+      >
+        {/* New Chat + Category Selector */}
+        <div
+          className={`p-4 border-b space-y-2 ${
+            isLight ? 'border-zinc-200' : 'border-zinc-800'
+          }`}
+        >
           <button
             onClick={handleNewSession}
-            className="w-full py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium transition cursor-pointer"
+            className="w-full py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition cursor-pointer"
           >
             + New Chat
           </button>
@@ -219,66 +315,215 @@ export default function ChatPage() {
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-300 focus:outline-none focus:border-blue-500"
+            className={`w-full px-2.5 py-1.5 rounded-lg border text-xs focus:outline-none focus:border-blue-500 ${
+              isLight
+                ? 'bg-zinc-50 border-zinc-300 text-zinc-700'
+                : 'bg-zinc-950 border-zinc-700 text-zinc-300'
+            }`}
           >
-            <option value="casual">Category: Casual</option>
-            <option value="professional">Category: Professional</option>
-            <option value="creative">Category: Creative</option>
+            <option value="casual">New Chat Mode: Casual</option>
+            <option value="professional">New Chat Mode: Professional</option>
+            <option value="creative">New Chat Mode: Creative</option>
           </select>
+        </div>
+
+        {/* Search & Filter */}
+        <div
+          className={`p-3 border-b space-y-2 ${
+            isLight ? 'border-zinc-200' : 'border-zinc-800'
+          }`}
+        >
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search chats..."
+            className={`w-full px-2.5 py-1.5 rounded-lg border text-xs placeholder-zinc-500 focus:outline-none focus:border-blue-500 ${
+              isLight
+                ? 'bg-zinc-50 border-zinc-300 text-zinc-900'
+                : 'bg-zinc-950 border-zinc-700 text-zinc-200'
+            }`}
+          />
+          <div className="flex gap-1">
+            {['all', 'casual', 'professional', 'creative'].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setFilterCategory(cat)}
+                className={`flex-1 py-1 rounded text-[11px] capitalize transition cursor-pointer ${
+                  filterCategory === cat
+                    ? isLight
+                      ? 'bg-zinc-900 text-white font-medium'
+                      : 'bg-zinc-700 text-white font-medium'
+                    : isLight
+                    ? 'bg-zinc-100 text-zinc-600 hover:text-zinc-900'
+                    : 'bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {cat === 'professional' ? 'Pro' : cat}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Session List */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {sessions.length === 0 ? (
+          {filteredSessions.length === 0 ? (
             <p className="text-xs text-zinc-500 text-center mt-6 px-2">
-              No chats yet. Click &quot;+ New Chat&quot; or send a message.
+              {sessions.length === 0
+                ? 'No chats yet. Click "+ New Chat" or send a message.'
+                : 'No chats match your search.'}
             </p>
           ) : (
-            sessions.map((session) => (
+            filteredSessions.map((session) => (
               <div
                 key={session._id}
-                onClick={() => setActiveSessionId(session._id)}
+                onClick={() => {
+                  setActiveSessionId(session._id);
+                  setSidebarOpen(false);
+                }}
                 className={`group flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer transition ${
                   session._id === activeSessionId
-                    ? 'bg-zinc-800 text-white'
+                    ? isLight
+                      ? 'bg-zinc-200 text-zinc-900 font-medium'
+                      : 'bg-zinc-800 text-white'
+                    : isLight
+                    ? 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
                     : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
                 }`}
               >
-                <div className="truncate pr-2">
-                  <div className="truncate">{session.title}</div>
-                  <div className="text-[11px] text-zinc-500 capitalize">
-                    {session.category}
-                  </div>
-                </div>
-                <button
-                  onClick={(e) => handleDeleteSession(e, session._id)}
-                  title="Delete chat"
-                  className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 text-xs px-1 cursor-pointer"
-                >
-                  ✕
-                </button>
+                {editingSessionId === session._id ? (
+                  <form
+                    onSubmit={(e) => handleRenameSubmit(e, session._id)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex-1 flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      autoFocus
+                      value={editingTitle}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      onBlur={(e) => handleRenameSubmit(e, session._id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setEditingSessionId(null);
+                      }}
+                      className={`w-full px-1.5 py-0.5 rounded border border-blue-500 text-xs focus:outline-none ${
+                        isLight
+                          ? 'bg-white text-zinc-900'
+                          : 'bg-zinc-950 text-white'
+                      }`}
+                    />
+                  </form>
+                ) : (
+                  <>
+                    <div className="truncate pr-2">
+                      <div className="truncate">{session.title}</div>
+                      <div className="text-[11px] text-zinc-500 capitalize">
+                        {session.category}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
+                      <button
+                        type="button"
+                        onClick={(e) => startEditing(e, session)}
+                        title="Rename chat"
+                        className="text-zinc-500 hover:text-blue-500 text-xs px-1 cursor-pointer"
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteSession(e, session._id)}
+                        title="Delete chat"
+                        className="text-zinc-500 hover:text-red-500 text-xs px-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             ))
           )}
         </div>
 
         {/* User Footer */}
-        <div className="p-4 border-t border-zinc-800 flex items-center justify-between">
-          <div className="truncate pr-2">
+        <div
+          className={`p-4 border-t flex items-center justify-between gap-2 ${
+            isLight ? 'border-zinc-200' : 'border-zinc-800'
+          }`}
+        >
+          <div className="truncate">
             <div className="text-sm font-medium truncate">{user.name}</div>
             <div className="text-xs text-zinc-500 truncate">{user.email}</div>
           </div>
-          <button
-            onClick={handleLogout}
-            className="px-2.5 py-1.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs transition cursor-pointer"
-          >
-            Log Out
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title="Preferences"
+              className={`px-2 py-1.5 rounded-md text-xs transition cursor-pointer ${
+                isLight
+                  ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
+                  : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+              }`}
+            >
+              ⚙
+            </button>
+            <button
+              onClick={handleLogout}
+              className={`px-2.5 py-1.5 rounded-md text-xs transition cursor-pointer ${
+                isLight
+                  ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
+                  : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+              }`}
+            >
+              Log Out
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Chat Area */}
-      <main className="flex-1 flex flex-col">
+      <main className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar */}
+        <header
+          className={`px-4 py-3 border-b flex items-center justify-between ${
+            isLight
+              ? 'border-zinc-200 bg-white/80'
+              : 'border-zinc-800 bg-zinc-900/50'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className={`md:hidden px-2.5 py-1.5 rounded-lg text-sm cursor-pointer ${
+                isLight
+                  ? 'bg-zinc-200 hover:bg-zinc-300'
+                  : 'bg-zinc-800 hover:bg-zinc-700'
+              }`}
+              aria-label="Open sidebar"
+            >
+              ☰
+            </button>
+            <h1 className="text-sm font-medium truncate">
+              {activeSession ? activeSession.title : botName}
+            </h1>
+          </div>
+          {activeSession && (
+            <span
+              className={`text-xs px-2.5 py-1 rounded-full capitalize shrink-0 ${
+                isLight
+                  ? 'bg-zinc-200 text-zinc-700'
+                  : 'bg-zinc-800 text-zinc-300'
+              }`}
+            >
+              {activeSession.category}
+            </span>
+          )}
+        </header>
+
         {/* Error Banner */}
         {error && (
           <div className="px-6 py-2.5 bg-red-950 border-b border-red-800 text-red-200 text-sm flex justify-between items-center">
@@ -300,20 +545,37 @@ export default function ChatPage() {
             </p>
           ) : messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500">
-              <h2 className="text-lg font-medium text-zinc-300 mb-1">
-                {user.preferences?.botName || 'AI Assistant'}
+              <h2
+                className={`text-lg font-medium mb-1 ${
+                  isLight ? 'text-zinc-800' : 'text-zinc-300'
+                }`}
+              >
+                {botName}
               </h2>
-              <p className="text-sm">Send a message below to start the conversation.</p>
+              <p className="text-sm">
+                Send a message below to start the conversation.
+              </p>
             </div>
           ) : (
             messages.map((msg) => (
-              <MessageBubble key={msg._id} message={msg} />
+              <MessageBubble
+                key={msg._id}
+                message={msg}
+                theme={theme}
+                onRate={handleRateMessage}
+              />
             ))
           )}
 
           {sending && (
             <div className="flex justify-start">
-              <div className="px-4 py-3 rounded-2xl text-sm bg-zinc-900 border border-zinc-800 text-zinc-400">
+              <div
+                className={`px-4 py-3 rounded-2xl text-sm border ${
+                  isLight
+                    ? 'bg-white border-zinc-200 text-zinc-500'
+                    : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                }`}
+              >
                 Thinking...
               </div>
             </div>
@@ -325,7 +587,11 @@ export default function ChatPage() {
         {/* Input Bar */}
         <form
           onSubmit={handleSend}
-          className="p-4 border-t border-zinc-800 bg-zinc-900/50"
+          className={`p-4 border-t ${
+            isLight
+              ? 'border-zinc-200 bg-white/80'
+              : 'border-zinc-800 bg-zinc-900/50'
+          }`}
         >
           <div className="max-w-3xl mx-auto flex gap-2">
             <textarea
@@ -333,20 +599,33 @@ export default function ChatPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Type your message... (Enter to send, Shift+Enter for new line)"
+              placeholder={`Message ${botName}... (Enter to send, Shift+Enter for new line)`}
               disabled={sending}
-              className="flex-1 resize-none px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+              className={`flex-1 resize-none px-4 py-3 rounded-xl border text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 ${
+                isLight
+                  ? 'bg-zinc-50 border-zinc-300 text-zinc-900'
+                  : 'bg-zinc-950 border-zinc-700 text-zinc-100'
+              }`}
             />
             <button
               type="submit"
               disabled={sending || !input.trim()}
-              className="px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-medium transition cursor-pointer"
+              className="px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition cursor-pointer"
             >
               Send
             </button>
           </div>
         </form>
       </main>
+
+      {/* Preferences Modal */}
+      {settingsOpen && (
+        <SettingsModal
+          user={user}
+          onClose={() => setSettingsOpen(false)}
+          onSave={handleSavePreferences}
+        />
+      )}
     </div>
   );
 }

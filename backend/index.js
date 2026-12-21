@@ -6,6 +6,8 @@ require('dotenv').config();
 const authRoutes = require('./routes/auth');
 const sessionRoutes = require('./routes/sessions');
 const chatRoutes = require('./routes/chat');
+const userRoutes = require('./routes/users');
+const messageRoutes = require('./routes/messages');
 
 
 const app = express();
@@ -21,6 +23,8 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/messages', messageRoutes);
 
 mongoose
   .connect(process.env.MONGO_URI)
