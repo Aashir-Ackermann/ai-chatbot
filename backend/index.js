@@ -16,7 +16,7 @@ const PORT = Number(process.env.PORT) || 5001;
 
 app.disable('x-powered-by');
 
-// Parse comma-separated allowed origins (removes trailing slashes)
+// Parse comma-separated allowed origins (removes spaces and trailing slashes)
 const rawOrigins =
   process.env.FRONTEND_URL || 'http://localhost:3000,http://127.0.0.1:3000';
 const allowedOrigins = rawOrigins
@@ -42,6 +42,14 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.use(express.json({ limit: '1mb' }));
+
+// Root route so opening https://backend-j74u.onrender.com/ returns 200 OK
+app.get('/', (req, res) => {
+  res.json({
+    status: 'Backend is running',
+    health: '/api/health',
+  });
+});
 
 app.get('/api/health', (req, res) => {
   res.json({
@@ -98,7 +106,7 @@ const startServer = async () => {
     await mongoose.connect(process.env.MONGO_URI, { family: 4 });
     console.log('MongoDB connected');
     server = app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Server running on http://localhost:${PORT}`);
+      console.log(`Server listening on port ${PORT}`);
       console.log(`Allowed CORS origins: ${allowedOrigins.join(', ')}`);
     });
   } catch (err) {
