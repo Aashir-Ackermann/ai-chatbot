@@ -99,44 +99,7 @@ export default function ChatPage() {
     setError('');
 
     try {
-      const data = await apiRequest(`/api/sessions/${id}/messages`);
-      if (reqId === sessionRequestRef.current) {
-        setMessages(data);
-      }
-    } catch (err) {
-      if (reqId === sessionRequestRef.current) {
-        setError(err.message);
-      }
-    } finally {
-      if (reqId === sessionRequestRef.current) {
-        setLoadingMessages(false);
-      }
-    }
-  }
-
-  async function handleNewSession() {
-    setError('');
-    try {
-      const newSession = await apiRequest('/api/sessions', {
-        method: 'POST',
-        body: JSON.stringify({ title: 'New Chat', category }),
-      });
-      sessionRequestRef.current += 1;
-      setSessions((prev) => [newSession, ...prev]);
-      setActiveSessionId(newSession._id);
-      setMessages([]);
-      setLoadingMessages(false);
-      setSidebarOpen(false);
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  async function handleDeleteSession(e, id) {
-    e.stopPropagation();
-    setError('');
-    try {
-      await apiRequest(`/api/sessions/${id}`, { method: 'DELETE' });
+      const data = await apiRequest(`/api/sessions/${id}/messages`); if (reqId === sessionRequestRef.current) { setMessages(data); } } catch (err) { if (reqId === sessionRequestRef.current) { setError(err.message); } } finally { if (reqId === sessionRequestRef.current) { setLoadingMessages(false); } } }  async function handleNewSession() { setError(''); try { const newSession = await apiRequest('/api/sessions', { method: 'POST', body: JSON.stringify({ title: 'New Chat', category }), }); sessionRequestRef.current += 1; setSessions((prev) => [newSession, ...prev]); setActiveSessionId(newSession._id); setMessages([]); setLoadingMessages(false); setSidebarOpen(false); } catch (err) { setError(err.message); } }  async function handleDeleteSession(e, id) { e.stopPropagation(); setError(''); try { await apiRequest(`/api/sessions/${id}`, { method: 'DELETE' });
       const remaining = sessions.filter((s) => s._id !== id);
       setSessions(remaining);
 
@@ -147,51 +110,7 @@ export default function ChatPage() {
           setActiveSessionId(nextId);
           setLoadingMessages(true);
           try {
-            const data = await apiRequest(`/api/sessions/${nextId}/messages`);
-            if (reqId === sessionRequestRef.current) {
-              setMessages(data);
-            }
-          } catch (msgErr) {
-            if (reqId === sessionRequestRef.current) {
-              setError(msgErr.message);
-            }
-          } finally {
-            if (reqId === sessionRequestRef.current) {
-              setLoadingMessages(false);
-            }
-          }
-        } else {
-          setActiveSessionId(null);
-          setMessages([]);
-          setLoadingMessages(false);
-        }
-      }
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  function startEditing(e, session) {
-    e.stopPropagation();
-    renamingRef.current = false;
-    setEditingSessionId(session._id);
-    setEditingTitle(session.title);
-  }
-
-  async function handleRenameSubmit(e, id) {
-    if (e && e.preventDefault) e.preventDefault();
-    if (e && e.stopPropagation) e.stopPropagation();
-    if (renamingRef.current) return;
-
-    const trimmed = editingTitle.trim();
-    if (!trimmed) {
-      setEditingSessionId(null);
-      return;
-    }
-
-    renamingRef.current = true;
-    try {
-      const updated = await apiRequest(`/api/sessions/${id}`, {
+            const data = await apiRequest(`/api/sessions/${nextId}/messages`); if (reqId === sessionRequestRef.current) { setMessages(data); } } catch (msgErr) { if (reqId === sessionRequestRef.current) { setError(msgErr.message); } } finally { if (reqId === sessionRequestRef.current) { setLoadingMessages(false); } } } else { setActiveSessionId(null); setMessages([]); setLoadingMessages(false); } } } catch (err) { setError(err.message); } }  function startEditing(e, session) { e.stopPropagation(); renamingRef.current = false; setEditingSessionId(session._id); setEditingTitle(session.title); }  async function handleRenameSubmit(e, id) { if (e && e.preventDefault) e.preventDefault(); if (e && e.stopPropagation) e.stopPropagation(); if (renamingRef.current) return;  const trimmed = editingTitle.trim(); if (!trimmed) { setEditingSessionId(null); return; }  renamingRef.current = true; try { const updated = await apiRequest(`/api/sessions/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ title: trimmed }),
       });
@@ -218,44 +137,7 @@ export default function ChatPage() {
   async function handleRateMessage(messageId, rating) {
     setError('');
     try {
-      const updated = await apiRequest(`/api/messages/${messageId}/rating`, {
-        method: 'PATCH',
-        body: JSON.stringify({ rating }),
-      });
-      setMessages((prev) =>
-        prev.map((m) =>
-          m._id === messageId ? { ...m, rating: updated.rating } : m
-        )
-      );
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  async function handleSend(e) {
-    e.preventDefault();
-    const trimmed = input.trim();
-    if (!trimmed || sending) return;
-
-    setError('');
-    setSending(true);
-    setInput('');
-
-    try {
-      let currentSessionId = activeSessionId;
-
-      if (!currentSessionId) {
-        const title = trimmed.slice(0, 40);
-        const created = await apiRequest('/api/sessions', {
-          method: 'POST',
-          body: JSON.stringify({ title, category }),
-        });
-        setSessions((prev) => [created, ...prev]);
-        currentSessionId = created._id;
-        setActiveSessionId(created._id);
-      }
-
-      const tempId = `temp-${Date.now()}`;
+      const updated = await apiRequest(`/api/messages/${messageId}/rating`, { method: 'PATCH', body: JSON.stringify({ rating }), }); setMessages((prev) => prev.map((m) => m._id === messageId ? { ...m, rating: updated.rating } : m ) ); } catch (err) { setError(err.message); } }  async function handleSend(e) { e.preventDefault(); const trimmed = input.trim(); if (!trimmed \vert{}\vert{} sending) return;  setError(''); setSending(true); setInput('');  try { let currentSessionId = activeSessionId;  if (!currentSessionId) { const title = trimmed.slice(0, 40); const created = await apiRequest('/api/sessions', { method: 'POST', body: JSON.stringify({ title, category }), }); setSessions((prev) => [created, ...prev]); currentSessionId = created._id; setActiveSessionId(created._id); }  const tempId = `temp-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
         { _id: tempId, sender: 'user', content: trimmed },
@@ -293,6 +175,34 @@ export default function ChatPage() {
     } finally {
       setSending(false);
     }
+  }
+
+  function handleExportChat() {
+    if (!activeSession || messages.length === 0) return;
+
+    const safeTitle =
+      activeSession.title
+        .replace(/[\\/:*?"<>|]/g, '')
+        .trim()
+        .replace(/\s+/g, '-')
+        .slice(0, 50) || 'chat-export';
+
+    const lines = [
+      `# ${activeSession.title}`, '', `- **Category:** ${activeSession.category}`,
+      `- **Assistant:** ${botName}`, `- **Exported:** ${new Date().toLocaleString()}`,
+      '',
+      '---',
+      '',
+    ];
+
+    for (const msg of messages) {
+      const roleLabel = msg.sender === 'user' ? user.name || 'User' : botName;
+      const ratingText =
+        msg.sender === 'ai' && msg.rating ? ` *(Rated ${msg.rating}/5)*` : ''; lines.push(`### ${roleLabel}${ratingText}`); lines.push(''); lines.push(msg.content); lines.push(''); }  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8', }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${safeTitle}.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   function handleKeyDown(e) {
@@ -344,11 +254,7 @@ export default function ChatPage() {
       )}
 
       <aside
-        className={`fixed md:static inset-y-0 left-0 z-30 w-64 flex flex-col border-r transform transition-transform duration-200 ${
-          isLight
-            ? 'border-zinc-200 bg-white'
-            : 'border-zinc-800 bg-zinc-900'
-        } ${
+        className={`fixed md:static inset-y-0 left-0 z-30 w-64 flex flex-col border-r transform transition-transform duration-200 ${ isLight ? 'border-zinc-200 bg-white' : 'border-zinc-800 bg-zinc-900' } ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
@@ -544,7 +450,7 @@ export default function ChatPage() {
 
       <main className="flex-1 flex flex-col min-w-0">
         <header
-          className={`px-4 py-3 border-b flex items-center justify-between ${
+          className={`px-4 py-3 border-b flex items-center justify-between gap-3 ${
             isLight
               ? 'border-zinc-200 bg-white/80'
               : 'border-zinc-800 bg-zinc-900/50'
@@ -567,16 +473,32 @@ export default function ChatPage() {
               {activeSession ? activeSession.title : botName}
             </h1>
           </div>
+
           {activeSession && (
-            <span
-              className={`text-xs px-2.5 py-1 rounded-full capitalize shrink-0 ${
-                isLight
-                  ? 'bg-zinc-200 text-zinc-700'
-                  : 'bg-zinc-800 text-zinc-300'
-              }`}
-            >
-              {activeSession.category}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportChat}
+                disabled={messages.length === 0}
+                title="Download chat as Markdown"
+                className={`text-xs px-2.5 py-1 rounded-lg border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  isLight
+                    ? 'bg-zinc-100 border-zinc-300 text-zinc-700 hover:bg-zinc-200'
+                    : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                Export .md
+              </button>
+              <span
+                className={`text-xs px-2.5 py-1 rounded-full capitalize ${
+                  isLight
+                    ? 'bg-zinc-200 text-zinc-700'
+                    : 'bg-zinc-800 text-zinc-300'
+                }`}
+              >
+                {activeSession.category}
+              </span>
+            </div>
           )}
         </header>
 
@@ -640,19 +562,7 @@ export default function ChatPage() {
 
         <form
           onSubmit={handleSend}
-          className={`p-4 border-t ${
-            isLight
-              ? 'border-zinc-200 bg-white/80'
-              : 'border-zinc-800 bg-zinc-900/50'
-          }`}
-        >
-          <div className="max-w-3xl mx-auto flex gap-2">
-            <textarea
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={`Message ${botName}... (Enter to send, Shift+Enter for new line)`}
+          className={`p-4 border-t ${ isLight ? 'border-zinc-200 bg-white/80' : 'border-zinc-800 bg-zinc-900/50' }`} > <div className="max-w-3xl mx-auto flex gap-2"> <textarea rows={1} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleKeyDown} placeholder={`Message ${botName}... (Enter to send, Shift+Enter for new line)`}
               disabled={sending}
               className={`flex-1 resize-none px-4 py-3 rounded-xl border text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 ${
                 isLight

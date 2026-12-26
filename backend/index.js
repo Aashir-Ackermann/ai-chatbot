@@ -4,6 +4,7 @@ const cors = require('cors');
 const mongoose = require('mongoose');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
+const { createRateLimiter } = require('./middleware/rateLimit');
 const authRoutes = require('./routes/auth');
 const sessionRoutes = require('./routes/sessions');
 const chatRoutes = require('./routes/chat');
@@ -15,8 +16,24 @@ const app = express();
 const PORT = Number(process.env.PORT) || 5001;
 
 app.disable('x-powered-by');
+// Trust one proxy hop (e.g., Render) so req.ip reflects the real client IP
+app.set('trust proxy', 1);
 
-// Parse comma-separated allowed origins (removes spaces and trailing slashes)
+// Basic HTTP security headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader(
+      'Strict-Transport-Security',
+      'max-age=31536000; includeSubDomains'
+    );
+  }
+  next();
+});
+
+// Parse comma-separated allowed origins (removes trailing slashes)
 const rawOrigins =
   process.env.FRONTEND_URL || 'http://localhost:3000,http://127.0.0.1:3000';
 const allowedOrigins = rawOrigins
@@ -38,18 +55,26 @@ const corsOptions = {
   },
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
+  exposedHeaders: [
+    'Retry-After',
+    'X-RateLimit-Limit',
+    'X-RateLimit-Remaining',
+  ],
 };
 
 app.use(cors(corsOptions));
 app.use(express.json({ limit: '1mb' }));
 
-// Root route so opening https://backend-j74u.onrender.com/ returns 200 OK
-app.get('/', (req, res) => {
-  res.json({
-    status: 'Backend is running',
-    health: '/api/health',
-  });
+// General API rate limit (120 requests/min per IP, skips /api/health)
+const apiLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  keyPrefix: 'api',
+  message: 'Too many requests. Please slow down and try again shortly.',
+  skip: (req) => req.path === '/health' || req.path === '/health/',
 });
+
+app.use('/api', apiLimiter);
 
 app.get('/api/health', (req, res) => {
   res.json({
@@ -98,7 +123,7 @@ const startServer = async () => {
   }
   if (!process.env.GEMINI_API_KEY) {
     console.warn(
-      'Warning: GEMINI_API_KEY is missing; /api/chat will fail until set.'
+      'Warning: GEMINI_API_KEY is missing; /api/chat will return 503 until set.'
     );
   }
 
@@ -106,7 +131,7 @@ const startServer = async () => {
     await mongoose.connect(process.env.MONGO_URI, { family: 4 });
     console.log('MongoDB connected');
     server = app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Server listening on port ${PORT}`);
+      console.log(`Server running on http://localhost:${PORT}`);
       console.log(`Allowed CORS origins: ${allowedOrigins.join(', ')}`);
     });
   } catch (err) {
