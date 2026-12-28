@@ -16,10 +16,8 @@ const app = express();
 const PORT = Number(process.env.PORT) || 5001;
 
 app.disable('x-powered-by');
-// Trust one proxy hop (e.g., Render) so req.ip reflects the real client IP
 app.set('trust proxy', 1);
 
-// Basic HTTP security headers
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -33,7 +31,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Parse comma-separated allowed origins (removes trailing slashes)
 const rawOrigins =
   process.env.FRONTEND_URL || 'http://localhost:3000,http://127.0.0.1:3000';
 const allowedOrigins = rawOrigins
@@ -43,7 +40,6 @@ const allowedOrigins = rawOrigins
 
 const corsOptions = {
   origin: (origin, callback) => {
-    // Allow non-browser requests (health checks, PowerShell, curl)
     if (!origin) return callback(null, true);
     const normalized = origin.replace(/\/+$/, '');
     if (allowedOrigins.includes(normalized)) {
@@ -65,7 +61,6 @@ const corsOptions = {
 app.use(cors(corsOptions));
 app.use(express.json({ limit: '1mb' }));
 
-// General API rate limit (120 requests/min per IP, skips /api/health)
 const apiLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   max: 120,
@@ -92,12 +87,10 @@ app.use('/api/users', userRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/admin', adminRoutes);
 
-// 404 handler for unknown routes
 app.use((req, res) => {
   res.status(404).json({ error: 'Route not found' });
 });
 
-// Global error handler (handles CORS rejections and malformed JSON)
 app.use((err, req, res, next) => {
   void next;
   if (err.type === 'entity.parse.failed') {
@@ -111,6 +104,7 @@ app.use((err, req, res, next) => {
 });
 
 let server;
+let shuttingDown = false;
 
 const startServer = async () => {
   if (!process.env.MONGO_URI) {
@@ -141,9 +135,11 @@ const startServer = async () => {
 };
 
 const shutdown = async (signal) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`${signal} received, shutting down gracefully...`);
   try {
-    if (server) {
+    if (server && server.listening) {
       await new Promise((resolve) => server.close(resolve));
     }
     if (mongoose.connection.readyState !== 0) {

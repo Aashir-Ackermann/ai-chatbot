@@ -31,7 +31,6 @@ router.patch('/:id/rating', auth, async (req, res) => {
       return res.status(400).json({ error: 'Only AI messages can be rated' });
     }
 
-    // Verify the message belongs to a session owned by the logged-in user
     const session = await Session.findOne({
       _id: message.sessionId,
       userId: req.user.id,

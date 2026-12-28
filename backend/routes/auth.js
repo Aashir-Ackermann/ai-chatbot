@@ -3,11 +3,21 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const auth = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/rateLimit');
 
 const router = express.Router();
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyPrefix: 'auth',
+  message: 'Too many authentication attempts. Please try again in 15 minutes.',
+});
+
 // POST /api/auth/register
-router.post('/register', async (req, res) => {
+router.post('/register', authLimiter, async (req, res) => {
   try {
     const { name, email, password } = req.body || {};
     const cleanName = typeof name === 'string' ? name.trim() : '';
@@ -18,10 +28,28 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'All fields are required' });
     }
 
+    if (cleanName.length > 80) {
+      return res
+        .status(400)
+        .json({ error: 'Name must be 80 characters or fewer' });
+    }
+
+    if (cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
+      return res
+        .status(400)
+        .json({ error: 'Please enter a valid email address' });
+    }
+
     if (password.length < 6) {
       return res
         .status(400)
         .json({ error: 'Password must be at least 6 characters' });
+    }
+
+    if (password.length > 128) {
+      return res
+        .status(400)
+        .json({ error: 'Password must be 128 characters or fewer' });
     }
 
     const existingUser = await User.findOne({ email: cleanEmail });
@@ -62,7 +90,7 @@ router.post('/register', async (req, res) => {
 });
 
 // POST /api/auth/login
-router.post('/login', async (req, res) => {
+router.post('/login', authLimiter, async (req, res) => {
   try {
     const { email, password } = req.body || {};
     const cleanEmail =
@@ -70,6 +98,10 @@ router.post('/login', async (req, res) => {
 
     if (!cleanEmail || typeof password !== 'string' || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
+    }
+
+    if (password.length > 128) {
+      return res.status(401).json({ error: 'Invalid credentials' });
     }
 
     const user = await User.findOne({ email: cleanEmail });

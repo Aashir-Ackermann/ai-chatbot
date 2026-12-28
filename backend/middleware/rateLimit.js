@@ -8,7 +8,6 @@ const createRateLimiter = ({
 }) => {
   const hits = new Map();
 
-  // Periodically remove expired entries so memory stays bounded
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
     for (const [key, entry] of hits.entries()) {
@@ -18,7 +17,6 @@ const createRateLimiter = ({
     }
   }, Math.max(windowMs, 60000));
 
-  // Do not keep Node alive solely for this timer during shutdown
   if (typeof cleanupTimer.unref === 'function') {
     cleanupTimer.unref();
   }

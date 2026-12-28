@@ -37,6 +37,8 @@ function CodeBlock({ className, children }) {
 export default function MessageBubble({ message, theme = 'dark', onRate }) {
   const isUser = message.sender === 'user';
   const isLight = theme === 'light';
+  const isStreaming = Boolean(message.isStreaming);
+  const isTemp = String(message._id).startsWith('temp-');
 
   if (isUser) {
     return (
@@ -48,6 +50,8 @@ export default function MessageBubble({ message, theme = 'dark', onRate }) {
     );
   }
 
+  const showRatingBar = Boolean(onRate) && !isStreaming && !isTemp;
+
   return (
     <div className="flex justify-start">
       <div className="max-w-2xl">
@@ -58,78 +62,115 @@ export default function MessageBubble({ message, theme = 'dark', onRate }) {
               : 'bg-zinc-900 border-zinc-800 text-zinc-100'
           }`}
         >
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              pre: ({ children }) => <>{children}</>,
-              p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
-              h1: ({ children }) => (
-                <h1 className="text-lg font-semibold mt-3 mb-1.5">{children}</h1>
-              ),
-              h2: ({ children }) => (
-                <h2 className="text-base font-semibold mt-3 mb-1.5">{children}</h2>
-              ),
-              h3: ({ children }) => (
-                <h3 className="text-sm font-semibold mt-2 mb-1">{children}</h3>
-              ),
-              ul: ({ children }) => (
-                <ul className="list-disc pl-5 mb-2 space-y-1">{children}</ul>
-              ),
-              ol: ({ children }) => (
-                <ol className="list-decimal pl-5 mb-2 space-y-1">{children}</ol>
-              ),
-              a: ({ href, children }) => (
-                <a
-                  href={href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-500 underline hover:text-blue-400"
-                >
-                  {children}
-                </a>
-              ),
-              table: ({ children }) => (
-                <div className="my-2 overflow-x-auto">
-                  <table className="w-full text-xs border-collapse border border-zinc-700">
+          {isStreaming && !message.content ? (
+            <span className={isLight ? 'text-zinc-500' : 'text-zinc-400'}>
+              Thinking...
+            </span>
+          ) : (
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                pre: ({ children }) => <>{children}</>,
+                p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+                h1: ({ children }) => (
+                  <h1 className="text-lg font-semibold mt-3 mb-1.5">
                     {children}
-                  </table>
-                </div>
-              ),
-              th: ({ children }) => (
-                <th className="border border-zinc-700 px-2 py-1 text-left font-semibold bg-zinc-800/40">
-                  {children}
-                </th>
-              ),
-              td: ({ children }) => (
-                <td className="border border-zinc-700 px-2 py-1">{children}</td>
-              ),
-              code: ({ className, children, node, ...rest }) => {
-                void node;
-                const isBlock =
-                  Boolean(className) || String(children).includes('\n');
-                if (isBlock) {
-                  return <CodeBlock className={className}>{children}</CodeBlock>;
-                }
-                return (
-                  <code
-                    className={`px-1.5 py-0.5 rounded text-xs font-mono ${
-                      isLight
-                        ? 'bg-zinc-100 text-blue-700'
-                        : 'bg-zinc-800 text-blue-300'
-                    }`}
-                    {...rest}
+                  </h1>
+                ),
+                h2: ({ children }) => (
+                  <h2 className="text-base font-semibold mt-3 mb-1.5">
+                    {children}
+                  </h2>
+                ),
+                h3: ({ children }) => (
+                  <h3 className="text-sm font-semibold mt-2 mb-1">
+                    {children}
+                  </h3>
+                ),
+                ul: ({ children }) => (
+                  <ul className="list-disc pl-5 mb-2 space-y-1">{children}</ul>
+                ),
+                ol: ({ children }) => (
+                  <ol className="list-decimal pl-5 mb-2 space-y-1">
+                    {children}
+                  </ol>
+                ),
+                a: ({ href, children }) => (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-500 underline hover:text-blue-400"
                   >
                     {children}
-                  </code>
-                );
-              },
-            }}
-          >
-            {message.content}
-          </ReactMarkdown>
+                  </a>
+                ),
+                table: ({ children }) => (
+                  <div className="my-2 overflow-x-auto">
+                    <table
+                      className={`w-full text-xs border-collapse border ${
+                        isLight ? 'border-zinc-300' : 'border-zinc-700'
+                      }`}
+                    >
+                      {children}
+                    </table>
+                  </div>
+                ),
+                th: ({ children }) => (
+                  <th
+                    className={`border px-2 py-1 text-left font-semibold ${
+                      isLight
+                        ? 'border-zinc-300 bg-zinc-100'
+                        : 'border-zinc-700 bg-zinc-800/40'
+                    }`}
+                  >
+                    {children}
+                  </th>
+                ),
+                td: ({ children }) => (
+                  <td
+                    className={`border px-2 py-1 ${
+                      isLight ? 'border-zinc-300' : 'border-zinc-700'
+                    }`}
+                  >
+                    {children}
+                  </td>
+                ),
+                code: ({ className, children, node, ...rest }) => {
+                  void node;
+                  const isBlock =
+                    Boolean(className) || String(children).includes('\n');
+                  if (isBlock) {
+                    return <CodeBlock className={className}>{children}</CodeBlock>;
+                  }
+                  return (
+                    <code
+                      className={`px-1.5 py-0.5 rounded text-xs font-mono ${
+                        isLight
+                          ? 'bg-zinc-100 text-blue-700'
+                          : 'bg-zinc-800 text-blue-300'
+                      }`}
+                      {...rest}
+                    >
+                      {children}
+                    </code>
+                  );
+                },
+              }}
+            >
+              {message.content}
+            </ReactMarkdown>
+          )}
+
+          {isStreaming && message.content && (
+            <span
+              className="inline-block w-1.5 h-3.5 mt-1 align-middle bg-blue-500 animate-pulse"
+              aria-hidden="true"
+            />
+          )}
         </div>
 
-        {onRate && (
+        {showRatingBar && (
           <div className="flex items-center gap-1 mt-1.5 pl-1">
             {[1, 2, 3, 4, 5].map((star) => {
               const filled = (message.rating || 0) >= star;
