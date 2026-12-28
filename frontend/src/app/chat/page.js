@@ -3,7 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { apiRequest, streamChatRequest } from '@/lib/api';
+import {
+  apiRequest,
+  streamChatRequest,
+  streamEditChatRequest,
+  streamRegenerateRequest,
+} from '@/lib/api';
 import MessageBubble from '@/components/MessageBubble';
 import SettingsModal from '@/components/SettingsModal';
 
@@ -47,6 +52,54 @@ export default function ChatPage() {
       abortControllerRef.current = null;
     }
   }, []);
+
+  const invalidateAndAbortStream = useCallback(() => {
+    sessionRequestRef.current += 1;
+    clearPendingSync();
+    abortActiveStream();
+  }, [clearPendingSync, abortActiveStream]);
+
+  const schedulePostStopSync = useCallback(
+    (syncedSessionId, sendReqId, isCommitted) => {
+      clearPendingSync();
+      if (!syncedSessionId || typeof isCommitted !== 'function') return;
+
+      const delays = [500, 1000, 1500, 2000];
+
+      const attemptSync = (attemptIndex) => {
+        syncTimeoutRef.current = setTimeout(() => {
+          syncTimeoutRef.current = null;
+          if (sendReqId !== sessionRequestRef.current) return;
+
+          Promise.all([
+            apiRequest(`/api/sessions/${syncedSessionId}/messages`),
+            apiRequest('/api/sessions'),
+          ])
+            .then(([freshMessages, freshSessions]) => {
+              if (sendReqId !== sessionRequestRef.current) return;
+
+              if (isCommitted(freshMessages)) {
+                setMessages(freshMessages);
+                setSessions(freshSessions);
+              } else if (attemptIndex + 1 < delays.length) {
+                attemptSync(attemptIndex + 1);
+              }
+            })
+            .catch(() => {
+              if (
+                sendReqId === sessionRequestRef.current &&
+                attemptIndex + 1 < delays.length
+              ) {
+                attemptSync(attemptIndex + 1);
+              }
+            });
+        }, delays[attemptIndex]);
+      };
+
+      attemptSync(0);
+    },
+    [clearPendingSync]
+  );
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -98,10 +151,9 @@ export default function ChatPage() {
     init();
     return () => {
       cancelled = true;
-      clearPendingSync();
-      abortActiveStream();
+      invalidateAndAbortStream();
     };
-  }, [router, abortActiveStream, clearPendingSync]);
+  }, [router, invalidateAndAbortStream]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({
@@ -113,10 +165,9 @@ export default function ChatPage() {
     setSidebarOpen(false);
     if (id === activeSessionId) return;
 
-    clearPendingSync();
-    abortActiveStream();
+    invalidateAndAbortStream();
+    const reqId = sessionRequestRef.current;
     setSending(false);
-    const reqId = ++sessionRequestRef.current;
     setActiveSessionId(id);
     setLoadingMessages(true);
     setError('');
@@ -138,8 +189,8 @@ export default function ChatPage() {
   }
 
   async function handleNewSession() {
-    clearPendingSync();
-    abortActiveStream();
+    invalidateAndAbortStream();
+    const reqId = sessionRequestRef.current;
     setSending(false);
     setError('');
     try {
@@ -147,50 +198,55 @@ export default function ChatPage() {
         method: 'POST',
         body: JSON.stringify({ title: 'New Chat', category }),
       });
-      sessionRequestRef.current += 1;
       setSessions((prev) => [newSession, ...prev]);
+      if (reqId !== sessionRequestRef.current) return;
       setActiveSessionId(newSession._id);
       setMessages([]);
       setLoadingMessages(false);
       setSidebarOpen(false);
     } catch (err) {
-      setError(err.message);
+      if (reqId === sessionRequestRef.current) {
+        setError(err.message);
+      }
     }
   }
 
   async function handleDeleteSession(e, id) {
     e.stopPropagation();
     setError('');
-    if (activeSessionId === id) {
-      clearPendingSync();
-      abortActiveStream();
+    const isDeletingActive = activeSessionId === id;
+    let deleteReqId = null;
+
+    if (isDeletingActive) {
+      invalidateAndAbortStream();
+      deleteReqId = sessionRequestRef.current;
       setSending(false);
     }
+
     try {
       await apiRequest(`/api/sessions/${id}`, { method: 'DELETE' });
       const remaining = sessions.filter((s) => s._id !== id);
-      setSessions(remaining);
+      setSessions((prev) => prev.filter((s) => s._id !== id));
 
-      if (activeSessionId === id) {
-        const reqId = ++sessionRequestRef.current;
+      if (isDeletingActive && deleteReqId === sessionRequestRef.current) {
         if (remaining.length > 0) {
           const nextId = remaining[0]._id;
           setActiveSessionId(nextId);
           setLoadingMessages(true);
           try {
             const data = await apiRequest(`/api/sessions/${nextId}/messages`);
-            if (reqId === sessionRequestRef.current) {
+            if (deleteReqId === sessionRequestRef.current) {
               setMessages(data);
             }
           } catch (msgErr) {
             if (
-              reqId === sessionRequestRef.current &&
+              deleteReqId === sessionRequestRef.current &&
               msgErr?.name !== 'AbortError'
             ) {
               setError(msgErr.message);
             }
           } finally {
-            if (reqId === sessionRequestRef.current) {
+            if (deleteReqId === sessionRequestRef.current) {
               setLoadingMessages(false);
             }
           }
@@ -266,6 +322,18 @@ export default function ChatPage() {
     }
   }
 
+  function bumpSessionToTop(sessionId, sessionTitle) {
+    setSessions((prev) => {
+      const current = prev.find((s) => s._id === sessionId);
+      if (!current) return prev;
+      const updated = {
+        ...current,
+        title: sessionTitle || current.title,
+      };
+      return [updated, ...prev.filter((s) => s._id !== sessionId)];
+    });
+  }
+
   function handleStopGenerating() {
     abortActiveStream();
   }
@@ -287,9 +355,24 @@ export default function ChatPage() {
     let currentSessionId = activeSessionId;
     const tempUserId = `temp-user-${Date.now()}`;
     const tempAiId = `temp-ai-${Date.now()}`;
-    let started = false;
     let savedUserId = null;
     let accumulatedText = '';
+
+    const syncPartialSend = () => {
+      const expectedPrefix = accumulatedText.trim();
+      const expectedUserId = savedUserId;
+      schedulePostStopSync(currentSessionId, sendReqId, (freshMessages) => {
+        const lastMsg = freshMessages[freshMessages.length - 1];
+        const prevMsg = freshMessages[freshMessages.length - 2];
+        return Boolean(
+          lastMsg &&
+            lastMsg.sender === 'ai' &&
+            (!expectedUserId || prevMsg?._id === expectedUserId) &&
+            typeof lastMsg.content === 'string' &&
+            lastMsg.content.trim().startsWith(expectedPrefix)
+        );
+      });
+    };
 
     try {
       if (!currentSessionId) {
@@ -319,7 +402,6 @@ export default function ChatPage() {
         signal: controller.signal,
         onStart: (data) => {
           if (sendReqId !== sessionRequestRef.current) return;
-          started = true;
           if (data.userMessage) {
             savedUserId = data.userMessage._id;
             setMessages((prev) =>
@@ -355,22 +437,13 @@ export default function ChatPage() {
               return m;
             })
           );
-
-          setSessions((prev) => {
-            const current = prev.find((s) => s._id === currentSessionId);
-            if (!current) return prev;
-            const updated = {
-              ...current,
-              title: data.sessionTitle || current.title,
-            };
-            return [updated, ...prev.filter((s) => s._id !== currentSessionId)];
-          });
+          bumpSessionToTop(currentSessionId, data.sessionTitle);
         },
         onError: (data) => {
           if (sendReqId !== sessionRequestRef.current) return;
           setError(data.error || 'Failed to stream AI response.');
 
-          if (data.rolledBack || (!started && !accumulatedText)) {
+          if (data.rolledBack || !accumulatedText.trim()) {
             setMessages((prev) =>
               prev.filter(
                 (m) =>
@@ -396,15 +469,7 @@ export default function ChatPage() {
               })
             );
             if (data.sessionTitle) {
-              setSessions((prev) => {
-                const current = prev.find((s) => s._id === currentSessionId);
-                if (!current) return prev;
-                const updated = { ...current, title: data.sessionTitle };
-                return [
-                  updated,
-                  ...prev.filter((s) => s._id !== currentSessionId),
-                ];
-              });
+              bumpSessionToTop(currentSessionId, data.sessionTitle);
             }
           } else {
             setMessages((prev) =>
@@ -412,6 +477,7 @@ export default function ChatPage() {
                 m._id === tempAiId ? { ...m, isStreaming: false } : m
               )
             );
+            syncPartialSend();
           }
         },
       });
@@ -434,25 +500,7 @@ export default function ChatPage() {
                 m._id === tempAiId ? { ...m, isStreaming: false } : m
               )
             );
-
-            // Sync saved partial AI _id and auto-generated session title from DB
-            const syncedSessionId = currentSessionId;
-            syncTimeoutRef.current = setTimeout(() => {
-              syncTimeoutRef.current = null;
-              if (sendReqId !== sessionRequestRef.current || !syncedSessionId) {
-                return;
-              }
-              Promise.all([
-                apiRequest(`/api/sessions/${syncedSessionId}/messages`),
-                apiRequest('/api/sessions'),
-              ])
-                .then(([freshMessages, freshSessions]) => {
-                  if (sendReqId !== sessionRequestRef.current) return;
-                  setMessages(freshMessages);
-                  setSessions(freshSessions);
-                })
-                .catch(() => {});
-            }, 350);
+            syncPartialSend();
           }
         }
         return;
@@ -469,6 +517,258 @@ export default function ChatPage() {
           )
         );
         setInput(trimmed);
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (sendReqId === sessionRequestRef.current) {
+        setSending(false);
+      }
+    }
+  }
+
+  async function handleRegenerate(messageId) {
+    if (sending || !activeSessionId) return;
+    const targetIndex = messages.findIndex((m) => m._id === messageId);
+    if (targetIndex === -1) return;
+
+    const previousMessages = messages;
+    const currentSessionId = activeSessionId;
+
+    clearPendingSync();
+    const sendReqId = ++sessionRequestRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const tempAiId = `temp-ai-${Date.now()}`;
+    let accumulatedText = '';
+
+    const syncPartialRegenerate = () => {
+      const expectedPrefix = accumulatedText.trim();
+      schedulePostStopSync(currentSessionId, sendReqId, (freshMessages) => {
+        const stillHasOld = freshMessages.some((m) => m._id === messageId);
+        const lastMsg = freshMessages[freshMessages.length - 1];
+        return Boolean(
+          !stillHasOld &&
+            lastMsg &&
+            lastMsg.sender === 'ai' &&
+            typeof lastMsg.content === 'string' &&
+            lastMsg.content.trim().startsWith(expectedPrefix)
+        );
+      });
+    };
+
+    setError('');
+    setSending(true);
+    setMessages([
+      ...previousMessages.slice(0, targetIndex),
+      { _id: tempAiId, sender: 'ai', content: '', isStreaming: true },
+    ]);
+
+    try {
+      await streamRegenerateRequest({
+        sessionId: currentSessionId,
+        messageId,
+        signal: controller.signal,
+        onChunk: (data) => {
+          if (sendReqId !== sessionRequestRef.current) return;
+          const delta = typeof data.text === 'string' ? data.text : '';
+          if (!delta) return;
+          accumulatedText += delta;
+          const nextText = accumulatedText;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m._id === tempAiId ? { ...m, content: nextText } : m
+            )
+          );
+        },
+        onDone: (data) => {
+          if (sendReqId !== sessionRequestRef.current) return;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m._id === tempAiId
+                ? data.aiMessage || { ...m, isStreaming: false }
+                : m
+            )
+          );
+          bumpSessionToTop(currentSessionId, data.sessionTitle);
+        },
+        onError: (data) => {
+          if (sendReqId !== sessionRequestRef.current) return;
+          setError(data.error || 'Failed to regenerate AI response.');
+          if (data.rolledBack || !accumulatedText.trim()) {
+            setMessages(previousMessages);
+          } else if (data.aiMessage) {
+            setMessages((prev) =>
+              prev.map((m) => (m._id === tempAiId ? data.aiMessage : m))
+            );
+            bumpSessionToTop(currentSessionId, data.sessionTitle);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m._id === tempAiId ? { ...m, isStreaming: false } : m
+              )
+            );
+            syncPartialRegenerate();
+          }
+        },
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        if (sendReqId === sessionRequestRef.current) {
+          if (!accumulatedText.trim()) {
+            setMessages(previousMessages);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m._id === tempAiId ? { ...m, isStreaming: false } : m
+              )
+            );
+            syncPartialRegenerate();
+          }
+        }
+        return;
+      }
+
+      if (sendReqId === sessionRequestRef.current) {
+        setError(err.message);
+        setMessages(previousMessages);
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (sendReqId === sessionRequestRef.current) {
+        setSending(false);
+      }
+    }
+  }
+
+  async function handleEditMessage(messageId, newContent) {
+    const trimmed = newContent.trim();
+    if (!trimmed || sending || !activeSessionId) return;
+
+    const targetIndex = messages.findIndex((m) => m._id === messageId);
+    if (targetIndex === -1) return;
+
+    const previousMessages = messages;
+    const currentSessionId = activeSessionId;
+
+    clearPendingSync();
+    const sendReqId = ++sessionRequestRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const tempAiId = `temp-ai-${Date.now()}`;
+    let accumulatedText = '';
+
+    const syncPartialEdit = () => {
+      const expectedPrefix = accumulatedText.trim();
+      schedulePostStopSync(currentSessionId, sendReqId, (freshMessages) => {
+        const lastMsg = freshMessages[freshMessages.length - 1];
+        const prevMsg = freshMessages[freshMessages.length - 2];
+        return Boolean(
+          prevMsg &&
+            prevMsg._id === messageId &&
+            prevMsg.content === trimmed &&
+            lastMsg &&
+            lastMsg.sender === 'ai' &&
+            typeof lastMsg.content === 'string' &&
+            lastMsg.content.trim().startsWith(expectedPrefix)
+        );
+      });
+    };
+
+    setError('');
+    setSending(true);
+    setMessages([
+      ...previousMessages.slice(0, targetIndex),
+      { ...previousMessages[targetIndex], content: trimmed },
+      { _id: tempAiId, sender: 'ai', content: '', isStreaming: true },
+    ]);
+
+    try {
+      await streamEditChatRequest({
+        sessionId: currentSessionId,
+        messageId,
+        content: trimmed,
+        signal: controller.signal,
+        onChunk: (data) => {
+          if (sendReqId !== sessionRequestRef.current) return;
+          const delta = typeof data.text === 'string' ? data.text : '';
+          if (!delta) return;
+          accumulatedText += delta;
+          const nextText = accumulatedText;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m._id === tempAiId ? { ...m, content: nextText } : m
+            )
+          );
+        },
+        onDone: (data) => {
+          if (sendReqId !== sessionRequestRef.current) return;
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m._id === messageId && data.userMessage) {
+                return data.userMessage;
+              }
+              if (m._id === tempAiId) {
+                return data.aiMessage || { ...m, isStreaming: false };
+              }
+              return m;
+            })
+          );
+          bumpSessionToTop(currentSessionId, data.sessionTitle);
+        },
+        onError: (data) => {
+          if (sendReqId !== sessionRequestRef.current) return;
+          setError(data.error || 'Failed to edit and resend message.');
+          if (data.rolledBack || !accumulatedText.trim()) {
+            setMessages(previousMessages);
+          } else if (data.userMessage || data.aiMessage) {
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m._id === messageId && data.userMessage) {
+                  return data.userMessage;
+                }
+                if (m._id === tempAiId) {
+                  return data.aiMessage || { ...m, isStreaming: false };
+                }
+                return m;
+              })
+            );
+            bumpSessionToTop(currentSessionId, data.sessionTitle);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m._id === tempAiId ? { ...m, isStreaming: false } : m
+              )
+            );
+            syncPartialEdit();
+          }
+        },
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        if (sendReqId === sessionRequestRef.current) {
+          if (!accumulatedText.trim()) {
+            setMessages(previousMessages);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m._id === tempAiId ? { ...m, isStreaming: false } : m
+              )
+            );
+            syncPartialEdit();
+          }
+        }
+        return;
+      }
+
+      if (sendReqId === sessionRequestRef.current) {
+        setError(err.message);
+        setMessages(previousMessages);
       }
     } finally {
       if (abortControllerRef.current === controller) {
@@ -532,8 +832,7 @@ export default function ChatPage() {
   }
 
   function handleLogout() {
-    clearPendingSync();
-    abortActiveStream();
+    invalidateAndAbortStream();
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     router.push('/login');
@@ -866,6 +1165,9 @@ export default function ChatPage() {
                 message={msg}
                 theme={theme}
                 onRate={handleRateMessage}
+                onRegenerate={handleRegenerate}
+                onEdit={handleEditMessage}
+                disabled={sending}
               />
             ))
           )}
