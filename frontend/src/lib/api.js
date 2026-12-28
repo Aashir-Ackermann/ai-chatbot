@@ -40,28 +40,28 @@ export async function apiRequest(endpoint, options = {}) {
   return data;
 }
 
-export async function streamChatRequest({
-  sessionId,
-  content,
-  signal,
-  onStart,
-  onChunk,
-  onDone,
-  onError,
-}) {
+async function streamSsePost(
+  endpoint,
+  body,
+  { signal, onStart, onChunk, onDone, onError }
+) {
   const token =
     typeof window !== 'undefined' ? localStorage.getItem('token') : null;
 
+  const normalizedEndpoint = endpoint.startsWith('/')
+    ? endpoint
+    : `/${endpoint}`;
+
   let res;
   try {
-    res = await fetch(`${API_URL}/api/chat/stream`, {
+    res = await fetch(`${API_URL}${normalizedEndpoint}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ sessionId, content }),
+      body: JSON.stringify(body),
       signal,
     });
   } catch (err) {
@@ -162,4 +162,53 @@ export async function streamChatRequest({
       // Reader may already be released after abort
     }
   }
+}
+
+export function streamChatRequest({
+  sessionId,
+  content,
+  signal,
+  onStart,
+  onChunk,
+  onDone,
+  onError,
+}) {
+  return streamSsePost(
+    '/api/chat/stream',
+    { sessionId, content },
+    { signal, onStart, onChunk, onDone, onError }
+  );
+}
+
+export function streamRegenerateRequest({
+  sessionId,
+  messageId,
+  signal,
+  onStart,
+  onChunk,
+  onDone,
+  onError,
+}) {
+  return streamSsePost(
+    '/api/chat/regenerate',
+    { sessionId, messageId },
+    { signal, onStart, onChunk, onDone, onError }
+  );
+}
+
+export function streamEditChatRequest({
+  sessionId,
+  messageId,
+  content,
+  signal,
+  onStart,
+  onChunk,
+  onDone,
+  onError,
+}) {
+  return streamSsePost(
+    '/api/chat/edit',
+    { sessionId, messageId, content },
+    { signal, onStart, onChunk, onDone, onError }
+  );
 }

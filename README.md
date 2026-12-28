@@ -4,6 +4,8 @@ A full-stack AI chatbot application built with **Next.js**, **Express.js**, **Mo
 
 ## Features
 
+- **Live Streaming AI Replies (SSE):** Streams Gemini responses token-by-token via Server-Sent Events (`POST /api/chat/stream`) with a **Stop** button to cancel generation mid-stream.
+- **Message Actions:** One-click **Copy** on any message, inline **Edit & Resend** on user prompts (`POST /api/chat/edit`), and **Regenerate** on AI replies (`POST /api/chat/regenerate`), with non-destructive rollback if a request fails before streaming starts.
 - **JWT Authentication:** Register, login, and protected routes with `bcryptjs` password hashing and 7-day JWT tokens.
 - **Persistent Chat Sessions:** Create, rename, search, filter by category, switch between, and delete chat sessions stored in MongoDB.
 - **Category-Aware AI Personas:** Switch between `casual`, `professional`, and `creative` modes powered by Gemini `systemInstruction`.
@@ -23,49 +25,6 @@ A full-stack AI chatbot application built with **Next.js**, **Express.js**, **Mo
 - **AI Provider:** Google Gemini REST API (`gemini-3.5-flash-lite`)
 - **Deployment:** Render (backend) and Vercel (frontend)
 
-## Project Structure
-
-```text
-ai-chatbot/
-├── .gitignore
-├── ARCHITECTURE.md
-├── README.md
-├── backend/
-│   ├── .env.example
-│   ├── index.js
-│   ├── makeAdmin.js
-│   ├── package.json
-│   ├── middleware/
-│   │   ├── admin.js
-│   │   ├── auth.js
-│   │   └── rateLimit.js
-│   ├── models/
-│   │   ├── Message.js
-│   │   ├── Session.js
-│   │   └── User.js
-│   └── routes/
-│       ├── admin.js
-│       ├── auth.js
-│       ├── chat.js
-│       ├── messages.js
-│       ├── sessions.js
-│       └── users.js
-└── frontend/
-    ├── .env.example
-    └── src/
-        ├── app/
-        │   ├── admin/page.js
-        │   ├── chat/page.js
-        │   ├── login/page.js
-        │   ├── page.js
-        │   └── register/page.js
-        ├── components/
-        │   ├── MessageBubble.js
-        │   └── SettingsModal.js
-        └── lib/
-            └── api.js
-```
-
 ## API Endpoints
 
 | Method | Endpoint | Auth | Description |
@@ -79,34 +38,14 @@ ai-chatbot/
 | `PATCH` | `/api/sessions/:id` | JWT | Rename a session or update its category |
 | `GET` | `/api/sessions/:id/messages` | JWT | Fetch messages for a session |
 | `DELETE` | `/api/sessions/:id` | JWT | Delete a session and its messages |
-| `POST` | `/api/chat` | JWT (rate-limited) | Send a prompt and save both messages |
+| `POST` | `/api/chat` | JWT (rate-limited) | Send a prompt and return the complete AI reply |
+| `POST` | `/api/chat/stream` | JWT (rate-limited) | Send a prompt and stream the AI reply via SSE |
+| `POST` | `/api/chat/regenerate` | JWT (rate-limited) | Regenerate an AI reply via SSE (trims later turns) |
+| `POST` | `/api/chat/edit` | JWT (rate-limited) | Edit a user prompt, trim later turns, and stream a new reply |
 | `PATCH` | `/api/users/preferences` | JWT | Update `theme` and `botName` |
 | `PATCH` | `/api/messages/:id/rating` | JWT | Rate an AI reply from 1 to 5 |
 | `GET` | `/api/admin/stats` | JWT + Admin | Platform-wide totals and average rating |
 | `GET` | `/api/admin/users` | JWT + Admin | All users with session/message counts |
-
-## Environment Variables
-
-### Backend (`backend/.env`)
-
-Copy `backend/.env.example` to `backend/.env` and fill in your values:
-
-| Variable | Description |
-| :--- | :--- |
-| `PORT` | Local server port (defaults to `5001` locally; cloud hosts inject their own) |
-| `MONGO_URI` | MongoDB Atlas connection string |
-| `JWT_SECRET` | Secret key used to sign JWTs (generate a 64-byte hex string for production) |
-| `GEMINI_API_KEY` | Google Gemini API key from Google AI Studio |
-| `FRONTEND_URL` | Comma-separated allowed CORS origins (no trailing slash) |
-| `NODE_ENV` | `development` locally, `production` when deployed |
-
-### Frontend (`frontend/.env.local`)
-
-Copy `frontend/.env.example` to `frontend/.env.local`:
-
-| Variable | Description |
-| :--- | :--- |
-| `NEXT_PUBLIC_API_URL` | Backend base URL (e.g., `http://127.0.0.1:5001` locally; no trailing slash or `/api`) |
 
 ## Local Setup (PowerShell)
 
@@ -135,21 +74,3 @@ Copy `frontend/.env.example` to `frontend/.env.local`:
    ```
 
 5. **Open the app:** Visit `http://localhost:3000`.
-
-## Promoting an Admin User
-
-New registrations default to `role: "user"`. Promote an existing account from `backend/`:
-
-```powershell
-cd backend
-node makeAdmin.js you@example.com
-```
-
-Log out and log back in afterward so your browser receives a fresh JWT containing `role: "admin"`.
-
-## Deployment Overview
-
-1. **MongoDB Atlas:** Allow network access from cloud host IPs (`0.0.0.0/0` under Network Access) and protect the cluster with a strong database user password.
-2. **Backend (Render):** Create a Web Service with Root Directory `backend`, Build Command `npm install`, Start Command `npm start`, and set `MONGO_URI`, `JWT_SECRET`, `GEMINI_API_KEY`, `FRONTEND_URL`, and `NODE_ENV=production`.
-3. **Frontend (Vercel):** Import the repo with Root Directory `frontend`, Framework Preset `Next.js`, and set `NEXT_PUBLIC_API_URL` to your deployed backend URL.
-4. **Update CORS:** Set Render's `FRONTEND_URL` to your exact Vercel URL and redeploy.
