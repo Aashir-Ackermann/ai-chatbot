@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -12,10 +12,43 @@ import {
 import MessageBubble from '@/components/MessageBubble';
 import SettingsModal from '@/components/SettingsModal';
 
+const STARTER_PROMPTS = {
+  casual: [
+    'Explain how HTTPS encryption works in simple terms',
+    'Give me a 15-minute weeknight dinner idea',
+    'Quiz me with 3 tricky science trivia questions',
+  ],
+  professional: [
+    'Draft a concise follow-up email after a technical interview',
+    'Compare REST vs GraphQL in a decision table',
+    'Create a 5-point code review checklist for Node.js APIs',
+  ],
+  creative: [
+    'Write a 3-sentence mystery opening set on a night train',
+    'Brainstorm 5 unique names for a minimalist coffee roaster',
+    'Describe a rainy neon city from the perspective of a stray cat',
+  ],
+};
+
+function sortSessions(list) {
+  return [...list].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+    if (pinDiff !== 0) return pinDiff;
+    const timeA = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
+    const timeB = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
+    return timeB - timeA;
+  });
+}
+
+let tempMessageSeq = 0;
+function createTempId(prefix) { tempMessageSeq += 1; return `temp-${prefix}-${tempMessageSeq}`; }
+
 export default function ChatPage() {
   const router = useRouter();
   const messagesEndRef = useRef(null);
+  const textareaRef = useRef(null);
   const renamingRef = useRef(false);
+  const pinningIdsRef = useRef(new Set());
   const sessionRequestRef = useRef(0);
   const abortControllerRef = useRef(null);
   const syncTimeoutRef = useRef(null);
@@ -37,7 +70,12 @@ export default function ChatPage() {
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [updatingCategory, setUpdatingCategory] = useState(false);
   const [error, setError] = useState('');
+
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
 
   const clearPendingSync = useCallback(() => {
     if (syncTimeoutRef.current) {
@@ -80,7 +118,7 @@ export default function ChatPage() {
 
               if (isCommitted(freshMessages)) {
                 setMessages(freshMessages);
-                setSessions(freshSessions);
+                setSessions(sortSessions(freshSessions));
               } else if (attemptIndex + 1 < delays.length) {
                 attemptSync(attemptIndex + 1);
               }
@@ -117,11 +155,13 @@ export default function ChatPage() {
           apiRequest('/api/sessions'),
         ]);
         if (cancelled) return;
-        setUser(userData);
-        setSessions(sessionList);
 
-        if (sessionList.length > 0) {
-          const firstId = sessionList[0]._id;
+        const sortedList = sortSessions(sessionList);
+        setUser(userData);
+        setSessions(sortedList);
+
+        if (sortedList.length > 0) {
+          const firstId = sortedList[0]._id;
           setActiveSessionId(firstId);
           try {
             const firstMessages = await apiRequest(
@@ -161,6 +201,13 @@ export default function ChatPage() {
     });
   }, [messages, sending]);
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [input]);
+
   async function handleSelectSession(id) {
     setSidebarOpen(false);
     if (id === activeSessionId) return;
@@ -198,7 +245,7 @@ export default function ChatPage() {
         method: 'POST',
         body: JSON.stringify({ title: 'New Chat', category }),
       });
-      setSessions((prev) => [newSession, ...prev]);
+      setSessions((prev) => sortSessions([newSession, ...prev]));
       if (reqId !== sessionRequestRef.current) return;
       setActiveSessionId(newSession._id);
       setMessages([]);
@@ -258,6 +305,57 @@ export default function ChatPage() {
       }
     } catch (err) {
       setError(err.message);
+    }
+  }
+
+  async function handleTogglePin(e, session) {
+    e.stopPropagation();
+    if (pinningIdsRef.current.has(session._id)) return;
+    pinningIdsRef.current.add(session._id);
+    setError('');
+
+    try {
+      const updated = await apiRequest(`/api/sessions/${session._id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isPinned: !session.isPinned }),
+      });
+      setSessions((prev) =>
+        sortSessions(
+          prev.map((s) =>
+            s._id === session._id
+              ? { ...s, isPinned: Boolean(updated.isPinned) }
+              : s
+          )
+        )
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      pinningIdsRef.current.delete(session._id);
+    }
+  }
+
+  async function handleChangeSessionCategory(sessionId, nextCategory) {
+    if (sending || updatingCategory || !sessionId) return;
+    const current = sessions.find((s) => s._id === sessionId);
+    if (!current || current.category === nextCategory) return;
+
+    setError('');
+    setUpdatingCategory(true);
+    try {
+      const updated = await apiRequest(`/api/sessions/${sessionId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ category: nextCategory }),
+      });
+      setSessions((prev) =>
+        prev.map((s) =>
+          s._id === sessionId ? { ...s, category: updated.category } : s
+        )
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setUpdatingCategory(false);
     }
   }
 
@@ -324,13 +422,20 @@ export default function ChatPage() {
 
   function bumpSessionToTop(sessionId, sessionTitle) {
     setSessions((prev) => {
-      const current = prev.find((s) => s._id === sessionId);
-      if (!current) return prev;
-      const updated = {
-        ...current,
-        title: sessionTitle || current.title,
-      };
-      return [updated, ...prev.filter((s) => s._id !== sessionId)];
+      const exists = prev.some((s) => s._id === sessionId);
+      if (!exists) return prev;
+      const nowIso = new Date().toISOString();
+      return sortSessions(
+        prev.map((s) =>
+          s._id === sessionId
+            ? {
+                ...s,
+                title: sessionTitle || s.title,
+                updatedAt: nowIso,
+              }
+            : s
+        )
+      );
     });
   }
 
@@ -338,10 +443,9 @@ export default function ChatPage() {
     abortActiveStream();
   }
 
-  async function handleSend(e) {
-    e.preventDefault();
-    const trimmed = input.trim();
-    if (!trimmed || sending) return;
+  async function sendMessage(rawText) {
+    const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+    if (!trimmed || sending || updatingCategory) return;
 
     clearPendingSync();
     const sendReqId = ++sessionRequestRef.current;
@@ -353,8 +457,8 @@ export default function ChatPage() {
     setInput('');
 
     let currentSessionId = activeSessionId;
-    const tempUserId = `temp-user-${Date.now()}`;
-    const tempAiId = `temp-ai-${Date.now()}`;
+    const tempUserId = createTempId('user');
+    const tempAiId = createTempId('ai');
     let savedUserId = null;
     let accumulatedText = '';
 
@@ -383,7 +487,7 @@ export default function ChatPage() {
           signal: controller.signal,
         });
         if (sendReqId !== sessionRequestRef.current) return;
-        setSessions((prev) => [created, ...prev]);
+        setSessions((prev) => sortSessions([created, ...prev]));
         currentSessionId = created._id;
         setActiveSessionId(created._id);
       }
@@ -528,8 +632,13 @@ export default function ChatPage() {
     }
   }
 
+  function handleSend(e) {
+    e.preventDefault();
+    sendMessage(input);
+  }
+
   async function handleRegenerate(messageId) {
-    if (sending || !activeSessionId) return;
+    if (sending || updatingCategory || !activeSessionId) return;
     const targetIndex = messages.findIndex((m) => m._id === messageId);
     if (targetIndex === -1) return;
 
@@ -541,7 +650,7 @@ export default function ChatPage() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const tempAiId = `temp-ai-${Date.now()}`;
+    const tempAiId = createTempId('ai');
     let accumulatedText = '';
 
     const syncPartialRegenerate = () => {
@@ -647,20 +756,21 @@ export default function ChatPage() {
 
   async function handleEditMessage(messageId, newContent) {
     const trimmed = newContent.trim();
-    if (!trimmed || sending || !activeSessionId) return;
+    if (!trimmed || sending || updatingCategory || !activeSessionId) return;
 
     const targetIndex = messages.findIndex((m) => m._id === messageId);
     if (targetIndex === -1) return;
 
     const previousMessages = messages;
     const currentSessionId = activeSessionId;
+    const oldNextMsgId = previousMessages[targetIndex + 1]?._id;
 
     clearPendingSync();
     const sendReqId = ++sessionRequestRef.current;
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const tempAiId = `temp-ai-${Date.now()}`;
+    const tempAiId = createTempId('ai');
     let accumulatedText = '';
 
     const syncPartialEdit = () => {
@@ -674,6 +784,7 @@ export default function ChatPage() {
             prevMsg.content === trimmed &&
             lastMsg &&
             lastMsg.sender === 'ai' &&
+            (!oldNextMsgId || lastMsg._id !== oldNextMsgId) &&
             typeof lastMsg.content === 'string' &&
             lastMsg.content.trim().startsWith(expectedPrefix)
         );
@@ -827,7 +938,7 @@ export default function ChatPage() {
   function handleKeyDown(e) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend(e);
+      sendMessage(input);
     }
   }
 
@@ -848,9 +959,15 @@ export default function ChatPage() {
   });
 
   const activeSession = sessions.find((s) => s._id === activeSessionId);
+  const activeCategory = activeSession ? activeSession.category : category;
+  const starterPrompts =
+    STARTER_PROMPTS[activeCategory] || STARTER_PROMPTS.casual;
   const theme = user?.preferences?.theme || 'dark';
   const isLight = theme === 'light';
   const botName = user?.preferences?.botName || 'AI Assistant';
+  const hasCustomInstructions = Boolean(
+    user?.preferences?.customInstructions?.trim()
+  );
   const hasStreamingMessage = messages.some((m) => m.isStreaming);
 
   if (loadingAuth || !user) {
@@ -1000,11 +1117,28 @@ export default function ChatPage() {
                   <>
                     <div className="truncate pr-2">
                       <div className="truncate">{session.title}</div>
-                      <div className="text-[11px] text-zinc-500 capitalize">
-                        {session.category}
+                      <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 capitalize">
+                        <span>{session.category}</span>
+                        {session.isPinned && (
+                          <span className="text-amber-500 font-medium">
+                            ★ Pinned
+                          </span>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
+                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => handleTogglePin(e, session)}
+                        title={session.isPinned ? 'Unpin chat' : 'Pin chat'}
+                        className={`text-xs px-1 cursor-pointer ${
+                          session.isPinned
+                            ? 'text-amber-400 hover:text-amber-300'
+                            : 'text-zinc-500 hover:text-amber-400'
+                        }`}
+                      >
+                        {session.isPinned ? '★' : '☆'}
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => startEditing(e, session)}
@@ -1115,15 +1249,23 @@ export default function ChatPage() {
               >
                 Export .md
               </button>
-              <span
-                className={`text-xs px-2.5 py-1 rounded-full capitalize ${
+              <select
+                value={activeSession.category}
+                onChange={(e) =>
+                  handleChangeSessionCategory(activeSession._id, e.target.value)
+                }
+                disabled={sending || updatingCategory || hasStreamingMessage}
+                aria-label="Active chat mode"
+                className={`text-xs px-2.5 py-1 rounded-lg border capitalize focus:outline-none focus:border-blue-500 disabled:opacity-50 cursor-pointer ${
                   isLight
-                    ? 'bg-zinc-200 text-zinc-700'
-                    : 'bg-zinc-800 text-zinc-300'
+                    ? 'bg-zinc-100 border-zinc-300 text-zinc-700'
+                    : 'bg-zinc-900 border-zinc-700 text-zinc-300'
                 }`}
               >
-                {activeSession.category}
-              </span>
+                <option value="casual">Casual</option>
+                <option value="professional">Professional</option>
+                <option value="creative">Creative</option>
+              </select>
             </div>
           )}
         </header>
@@ -1146,7 +1288,7 @@ export default function ChatPage() {
               Loading messages...
             </p>
           ) : messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500">
+            <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500 max-w-xl mx-auto">
               <h2
                 className={`text-lg font-medium mb-1 ${
                   isLight ? 'text-zinc-800' : 'text-zinc-300'
@@ -1154,9 +1296,42 @@ export default function ChatPage() {
               >
                 {botName}
               </h2>
-              <p className="text-sm">
-                Send a message below to start the conversation.
+              <p className="text-sm mb-3">
+                Send a message below or pick a starter prompt ({activeCategory}{' '}
+                mode).
               </p>
+
+              {hasCustomInstructions && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  className={`mb-5 text-xs px-3 py-1 rounded-full border transition cursor-pointer ${
+                    isLight
+                      ? 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                      : 'bg-blue-950/60 border-blue-800 text-blue-300 hover:bg-blue-950'
+                  }`}
+                >
+                  Custom instructions active · Edit
+                </button>
+              )}
+
+              <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
+                {starterPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    disabled={sending || updatingCategory}
+                    onClick={() => sendMessage(prompt)}
+                    className={`p-3 rounded-xl border text-left text-xs leading-relaxed transition cursor-pointer disabled:opacity-50 ${
+                      isLight
+                        ? 'bg-white border-zinc-200 text-zinc-700 hover:border-blue-400 hover:bg-zinc-50'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-blue-500 hover:bg-zinc-800/80'
+                    }`}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             messages.map((msg) => (
@@ -1167,7 +1342,7 @@ export default function ChatPage() {
                 onRate={handleRateMessage}
                 onRegenerate={handleRegenerate}
                 onEdit={handleEditMessage}
-                disabled={sending}
+                disabled={sending || updatingCategory}
               />
             ))
           )}
@@ -1183,15 +1358,16 @@ export default function ChatPage() {
               : 'border-zinc-800 bg-zinc-900/50'
           }`}
         >
-          <div className="max-w-3xl mx-auto flex gap-2">
+          <div className="max-w-3xl mx-auto flex items-end gap-2">
             <textarea
+              ref={textareaRef}
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={`Message ${botName}... (Enter to send, Shift+Enter for new line)`}
               disabled={sending}
-              className={`flex-1 resize-none px-4 py-3 rounded-xl border text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50 ${
+              className={`flex-1 resize-none overflow-y-auto px-4 py-3 rounded-xl border text-sm leading-relaxed focus:outline-none focus:border-blue-500 disabled:opacity-50 ${
                 isLight
                   ? 'bg-zinc-50 border-zinc-300 text-zinc-900'
                   : 'bg-zinc-950 border-zinc-700 text-zinc-100'
@@ -1201,15 +1377,15 @@ export default function ChatPage() {
               <button
                 type="button"
                 onClick={handleStopGenerating}
-                className="px-5 py-3 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-medium transition cursor-pointer"
+                className="px-5 py-3 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-medium transition cursor-pointer shrink-0"
               >
                 Stop
               </button>
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
-                className="px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition cursor-pointer"
+                disabled={!input.trim() || updatingCategory}
+                className="px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition cursor-pointer shrink-0"
               >
                 Send
               </button>
@@ -1221,7 +1397,7 @@ export default function ChatPage() {
       {settingsOpen && (
         <SettingsModal
           user={user}
-          onClose={() => setSettingsOpen(false)}
+          onClose={handleCloseSettings}
           onSave={handleSavePreferences}
         />
       )}

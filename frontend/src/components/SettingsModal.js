@@ -1,23 +1,43 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+
+const MAX_INSTRUCTIONS = 1000;
 
 export default function SettingsModal({ user, onClose, onSave }) {
   const [botName, setBotName] = useState(
     user.preferences?.botName || 'AI Assistant'
   );
   const [theme, setTheme] = useState(user.preferences?.theme || 'dark');
+  const [customInstructions, setCustomInstructions] = useState(
+    user.preferences?.customInstructions || ''
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   const isLight = theme === 'light';
+
+  useEffect(() => {
+    function handleKeyDown(e) {
+      if (e.key === 'Escape' && !saving) {
+        onClose();
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose, saving]);
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
     setSaving(true);
     try {
-      await onSave({ botName: botName.trim() || 'AI Assistant', theme });
+      await onSave({
+        botName: botName.trim() || 'AI Assistant',
+        theme,
+        customInstructions: customInstructions.trim(),
+      });
       onClose();
     } catch (err) {
       setError(err.message);
@@ -28,7 +48,9 @@ export default function SettingsModal({ user, onClose, onSave }) {
 
   return (
     <div
-      onClick={onClose}
+      onClick={() => {
+        if (!saving) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
     >
       <div
@@ -43,8 +65,9 @@ export default function SettingsModal({ user, onClose, onSave }) {
           <h2 className="text-lg font-semibold">Preferences</h2>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="text-zinc-400 hover:text-zinc-200 text-sm cursor-pointer"
+            className="text-zinc-400 hover:text-zinc-200 disabled:opacity-50 text-sm cursor-pointer"
           >
             ✕
           </button>
@@ -97,11 +120,35 @@ export default function SettingsModal({ user, onClose, onSave }) {
             </div>
           </div>
 
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-sm opacity-80">
+                Custom Instructions
+              </label>
+              <span className="text-[11px] text-zinc-500">
+                {customInstructions.length}/{MAX_INSTRUCTIONS}
+              </span>
+            </div>
+            <textarea
+              rows={4}
+              maxLength={MAX_INSTRUCTIONS}
+              value={customInstructions}
+              onChange={(e) => setCustomInstructions(e.target.value)}
+              placeholder="Optional: Tell the assistant how you prefer answers formatted, your stack, or tone (leave blank to clear)."
+              className={`w-full resize-y px-3 py-2 rounded-lg border text-sm focus:outline-none focus:border-blue-500 ${
+                isLight
+                  ? 'bg-zinc-50 border-zinc-300 text-zinc-900 placeholder-zinc-400'
+                  : 'bg-zinc-950 border-zinc-700 text-zinc-100 placeholder-zinc-500'
+              }`}
+            />
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={saving}
               onClick={onClose}
-              className={`px-4 py-2 rounded-lg text-sm transition cursor-pointer ${
+              className={`px-4 py-2 rounded-lg text-sm transition cursor-pointer disabled:opacity-50 ${
                 isLight
                   ? 'bg-zinc-200 hover:bg-zinc-300 text-zinc-800'
                   : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'

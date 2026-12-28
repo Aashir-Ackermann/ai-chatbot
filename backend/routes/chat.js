@@ -1,11 +1,11 @@
 const express = require('express');
 const Session = require('../models/Session');
 const Message = require('../models/Message');
+const User = require('../models/User');
 const auth = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimit');
 
 const router = express.Router();
-
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 const MAX_CONTENT_LENGTH = 8000;
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
@@ -66,6 +66,22 @@ async function validateAndLoadSession(req, res) {
   }
 
   return { session, trimmedContent };
+}
+
+async function loadUserCustomInstructions(userId) {
+  const userDoc = await User.findById(userId)
+    .select('preferences.customInstructions')
+    .lean();
+  const raw = userDoc?.preferences?.customInstructions;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function buildSystemPrompt(category, customInstructions) {
+  const basePrompt = CATEGORY_PROMPTS[category] || CATEGORY_PROMPTS.casual;
+  if (!customInstructions) {
+    return basePrompt;
+  }
+  return `${basePrompt}\n\nUser custom instructions:\n${customInstructions}`;
 }
 
 async function buildRecentContents(sessionId, limit = 20) {
@@ -212,9 +228,14 @@ router.post('/', auth, chatLimiter, async (req, res) => {
       content: trimmedContent,
     });
 
-    const contents = await buildRecentContents(session._id, 20);
-    const systemPrompt =
-      CATEGORY_PROMPTS[session.category] || CATEGORY_PROMPTS.casual;
+    const [contents, customInstructions] = await Promise.all([
+      buildRecentContents(session._id, 20),
+      loadUserCustomInstructions(req.user.id),
+    ]);
+    const systemPrompt = buildSystemPrompt(
+      session.category,
+      customInstructions
+    );
 
     const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${process.env.GEMINI_API_KEY}`;
 
@@ -297,9 +318,14 @@ router.post('/stream', auth, chatLimiter, async (req, res) => {
       content: trimmedContent,
     });
 
-    const contents = await buildRecentContents(session._id, 20);
-    const systemPrompt =
-      CATEGORY_PROMPTS[session.category] || CATEGORY_PROMPTS.casual;
+    const [contents, customInstructions] = await Promise.all([
+      buildRecentContents(session._id, 20),
+      loadUserCustomInstructions(req.user.id),
+    ]);
+    const systemPrompt = buildSystemPrompt(
+      session.category,
+      customInstructions
+    );
 
     const streamApiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse&key=${process.env.GEMINI_API_KEY}`;
 
@@ -502,11 +528,10 @@ router.post('/regenerate', auth, chatLimiter, async (req, res) => {
         .json({ error: 'Only AI messages can be regenerated' });
     }
 
-    const contents = await buildContentsBeforeMessage(
-      session._id,
-      targetMsg,
-      20
-    );
+    const [contents, customInstructions] = await Promise.all([
+      buildContentsBeforeMessage(session._id, targetMsg, 20),
+      loadUserCustomInstructions(req.user.id),
+    ]);
     if (
       contents.length === 0 ||
       contents[contents.length - 1].role !== 'user'
@@ -516,8 +541,10 @@ router.post('/regenerate', auth, chatLimiter, async (req, res) => {
       });
     }
 
-    const systemPrompt =
-      CATEGORY_PROMPTS[session.category] || CATEGORY_PROMPTS.casual;
+    const systemPrompt = buildSystemPrompt(
+      session.category,
+      customInstructions
+    );
     const streamApiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse&key=${process.env.GEMINI_API_KEY}`;
 
     let aiResponse;
@@ -723,18 +750,19 @@ router.post('/edit', auth, chatLimiter, async (req, res) => {
         .json({ error: 'Only user messages can be edited' });
     }
 
-    const priorContents = await buildContentsBeforeMessage(
-      session._id,
-      targetMsg,
-      19
-    );
+    const [priorContents, customInstructions] = await Promise.all([
+      buildContentsBeforeMessage(session._id, targetMsg, 19),
+      loadUserCustomInstructions(req.user.id),
+    ]);
     const contents = [
       ...priorContents,
       { role: 'user', parts: [{ text: trimmedContent }] },
     ];
 
-    const systemPrompt =
-      CATEGORY_PROMPTS[session.category] || CATEGORY_PROMPTS.casual;
+    const systemPrompt = buildSystemPrompt(
+      session.category,
+      customInstructions
+    );
     const streamApiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse&key=${process.env.GEMINI_API_KEY}`;
 
     let aiResponse;
